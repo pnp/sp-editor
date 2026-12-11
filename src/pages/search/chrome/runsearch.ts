@@ -43,7 +43,7 @@ export const runsearch = (payload: SP.ISearchQuery, extPath: string) => {
     };
     
     const ensureSelectProperties = (payload: any) => {
-      const requiredProperties = ['Title', 'OriginalPath', 'DocId'];
+      const requiredProperties = ['Title', 'OriginalPath', 'DocId', 'WorkId', 'IndexDocId'];
 
       const rawSelectProperties =
         payload &&

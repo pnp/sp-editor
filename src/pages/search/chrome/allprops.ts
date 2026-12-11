@@ -2,7 +2,8 @@ import * as SP from '@pnp/sp/presets/all';
 import * as Logging from '@pnp/logging';
 import * as Queryable from '@pnp/queryable';
 
-export const allprops = (content: any, SourceId: any, extPath: string) => {
+// querytext finds the one result, e.g. 'WorkId:123' or 'IndexDocId:456' (see searchId.ts).
+export const allprops = (querytext: string, SourceId: any, extPath: string) => {
   return moduleLoader(extPath).then((modules) => {
     /*** map modules ***/
     var pnpsp = modules[0];
@@ -125,7 +126,7 @@ export const allprops = (content: any, SourceId: any, extPath: string) => {
   }
 
     var opts = {
-      Querytext: `WorkId:${content}`,
+      Querytext: querytext,
       RowLimit: 1,
       Refiners: 'managedproperties(filter=600/0/*)',
     } as any;
@@ -135,7 +136,10 @@ export const allprops = (content: any, SourceId: any, extPath: string) => {
     }
     return pnpsp
       .spPost(pnpsp.Web(sp.web, `/_api/search/postquery`), { body: JSON.stringify({ request: opts }) })
-      .then((r1: any) => {
+      .then((r1: any): any => {
+        if (!(r1.postquery.PrimaryQueryResult?.RelevantResults?.RowCount > 0)) {
+          return { success: false, result: null, errorMessage: `Search found no result for ${querytext}` };
+        }
         const entries = r1.postquery.PrimaryQueryResult.RefinementResults.Refiners.results[0].Entries.results;
         const allProps = entries.map((entry: any) => entry.RefinementName);
 

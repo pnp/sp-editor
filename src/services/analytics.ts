@@ -356,6 +356,16 @@ export function trackPopupLinkClick(linkName: string): void {
 }
 
 /**
+ * "Rate SP Editor" link clicked.
+ * @param placement - Where the link was (e.g. 'header')
+ */
+export function trackRateClick(placement: string): void {
+  void sendEvent('rate_click', {
+    link_name: placement,
+  });
+}
+
+/**
  * AI Assistant panel opened from the header button.
  * @param pageContext - The page it was opened on (e.g. 'pnpjsconsole')
  */
