@@ -7,7 +7,8 @@ import { IRootState } from '../store';
 import { setLiveReload } from '../store/home/actions';
 import { setAiPanelOpen } from '../store/ai-assistant/actions';
 import { useLocation } from 'react-router-dom';
-import { trackAiPanelOpen } from '../services/analytics';
+import { trackAiPanelOpen, trackRateClick } from '../services/analytics';
+import { getStoreReviewUrl } from '../services/storeLinks';
 import { getContextKeyFromPath } from '../config/featureContext';
 
 const Header = ({ title, showOnLoad, headline, content }: HeaderProps) => {
@@ -122,6 +123,17 @@ const Header = ({ title, showOnLoad, headline, content }: HeaderProps) => {
           <a href="https://buymeacoffee.com/speditor" target="_blank" rel="noopener noreferrer">
             <img src={coffee} alt="coffee" style={{ marginRight: '10px', height: '40px' }} />
           </a>{' '}
+          <TooltipHost content="Rate SP Editor">
+            <IconButton
+              iconProps={{ iconName: 'FavoriteStar' }}
+              ariaLabel="Rate SP Editor"
+              href={getStoreReviewUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => trackRateClick('header')}
+              styles={{ root: { marginRight: 10, height: 40, width: 40, fontSize: 20 } }}
+            />
+          </TooltipHost>
           {!aiPanelOpen && (
             <TooltipHost content="AI Assistant">
               <IconButton
