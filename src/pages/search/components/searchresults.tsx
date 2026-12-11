@@ -403,7 +403,13 @@ const SearchResults = () => {
                                 />
                                 <ActionButton
                                   iconProps={{ iconName: 'AllApps' }}
-                                  title={'Load all properties'}
+                                  title={
+                                    props?.group?.data?.hasSearchId === false
+                                      ? 'No DocId, WorkId or IndexDocId available for this result'
+                                      : 'Load all properties'
+                                  }
+                                  disabled={props?.group?.data?.hasSearchId === false}
+                                  allowDisabledFocus
                                   style={{
                                     backgroundColor: 'transparent',
                                   }}
@@ -415,17 +421,31 @@ const SearchResults = () => {
                                           tabId: chrome.devtools.inspectedWindow.tabId,
                                         },
                                         world: 'MAIN',
-                                        args: [props?.group?.key, searchQuery.SourceId, chrome.runtime.getURL('')],
+                                        args: [
+                                          props?.group?.data?.searchIdQuery ?? `WorkId:${props?.group?.key}`,
+                                          searchQuery.SourceId,
+                                          chrome.runtime.getURL(''),
+                                        ],
                                         func: allprops,
                                       })
                                       .then((injectionResults: any) => {
-                                        if (injectionResults[0].result) {
-                                          const res = injectionResults[0].result as any;
+                                        const res = injectionResults[0].result as any;
+                                        if (res?.errorMessage) {
+                                          dispatch(
+                                            rootActions.setAppMessage({
+                                              showMessage: true,
+                                              message: res.errorMessage,
+                                              color: MessageBarColors.danger,
+                                            })
+                                          );
+                                          dispatch(rootActions.setLoading(false));
+                                        } else if (res) {
 
                                           // Extract the properties from the search results and sort them alphabetically
                                           const temp = res.PrimarySearchResults.flatMap((item: any) =>
                                             Object.entries(item).map(([property, value]) => ({
-                                              DocId: item.DocId,
+                                              // keep the group's key: the result's own DocId may be empty
+                                              DocId: props?.group?.key,
                                               property,
                                               value,
                                             }))

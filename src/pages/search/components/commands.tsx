@@ -10,6 +10,7 @@ import { reindexweb } from '../chrome/reindexweb';
 import { useCallback, useEffect, useState } from 'react';
 import { ISearchHistory } from '../../../store/search/types';
 import { replaceDateTokens } from './searchqueryform';
+import { getSearchId, NO_SEARCH_ID_PREFIX } from '../searchId';
 
 const SearchCommands = () => {
   const dispatch = useDispatch();
@@ -305,10 +306,14 @@ const SearchCommands = () => {
         });
       }
 
-        res.PrimarySearchResults.forEach((item: any) => {
+        res.PrimarySearchResults.forEach((item: any, resultIndex: number) => {
+          // Group key: DocId, else WorkId, else IndexDocId. With none, "Load all properties"
+          // can't find the result again, so it gets a placeholder key.
+          const searchId = getSearchId(item);
+          const groupKey = searchId?.value ?? `${NO_SEARCH_ID_PREFIX}${resultIndex}`;
           const temp = Object.keys(item)
             .map((name) => ({
-              DocId: item.DocId,
+              DocId: groupKey,
               property: name,
               value: item[name],
             }))
@@ -325,8 +330,9 @@ const SearchCommands = () => {
           items = [...items, ...newItems];
 
           groups.push({
-            key: item.DocId,
+            key: groupKey,
             name: item.Title,
+            data: { hasSearchId: !!searchId, searchIdQuery: searchId?.query },
             startIndex: startIndex,
             count: Object.keys(item).length,
             level: 0,
