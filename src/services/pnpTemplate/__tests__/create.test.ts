@@ -24,7 +24,7 @@ const site = (): ISiteSchema => ({
   webId: 'w',
   webUrl: '',
   webTitle: '',
-  lists: [],
+  lists: [{ id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', title: 'Projects', url: '/sites/x/Lists/Projects' }],
   fields: [
     column(TITLE, 'Title', 'Text', '<Field Type="Text" Name="Title" />', 'Title'),
     column('11111111-0000-0000-0000-000000000001', 'ProjectCode', 'Text', '<Field Type="Text" Name="ProjectCode" />', 'Project code'),
@@ -82,7 +82,35 @@ describe('columns', () => {
       site()
     )!
     expect(d).toMatchObject({ kind: 'Choice', displayName: 'Status (copy)', internalName: 'StatusCopy', group: 'Projects', choices: ['Open', 'Done'], choiceFormat: 'RadioButtons', fillIn: true, choiceDefault: 'Open' })
-    expect(draftFromSchema('<Field Type="Lookup" DisplayName="C" />', site())).toBeNull()
+    expect(draftFromSchema('<Field Type="TaxonomyFieldType" DisplayName="C" />', site())).toBeNull()
+  })
+})
+
+describe('lookup columns', () => {
+  const LIST = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+  const base = { ...newColumnDraft(), id: '0f0e0d0c-1111-2222-3333-444455556666', internalName: 'Project', displayName: 'Project' }
+
+  it('builds lookup XML with list, web and show field', () => {
+    expect(buildFieldXml({ ...base, kind: 'Lookup', lookupListId: LIST.toUpperCase(), lookupShowField: 'Title' }, [], '11111111-2222-3333-4444-555555555555')).toBe(
+      '<Field ID="{0f0e0d0c-1111-2222-3333-444455556666}" Type="Lookup" Name="Project" StaticName="Project" DisplayName="Project" Group="Custom Columns" Required="FALSE" List="{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}" WebId="{11111111-2222-3333-4444-555555555555}" ShowField="Title"/>'
+    )
+    expect(buildFieldXml({ ...base, kind: 'LookupMulti', lookupListId: LIST, lookupShowField: 'Code' })).toContain('ShowField="Code" Mult="TRUE"')
+  })
+
+  it('requires a list on this site and a column to show', () => {
+    expect(validateColumn({ ...base, kind: 'Lookup' }, site()).lookupListId).toMatch(/Pick the list/)
+    expect(validateColumn({ ...base, kind: 'Lookup', lookupListId: '99999999-0000-0000-0000-000000000000' }, site()).lookupListId).toMatch(/isn't on this site/)
+    expect(validateColumn({ ...base, kind: 'Lookup', lookupListId: LIST, lookupShowField: '' }, site()).lookupShowField).toMatch(/column to show/)
+    expect(validateColumn({ ...base, kind: 'Lookup', lookupListId: LIST }, site())).toEqual({})
+  })
+
+  it('copies a lookup, but not a dependent lookup', () => {
+    expect(draftFromSchema(`<Field Type="LookupMulti" Mult="TRUE" DisplayName="P" List="{${LIST}}" ShowField="Code" />`, site())).toMatchObject({
+      kind: 'LookupMulti',
+      lookupListId: LIST,
+      lookupShowField: 'Code',
+    })
+    expect(draftFromSchema(`<Field Type="Lookup" DisplayName="P: Code" List="{${LIST}}" ShowField="Code" FieldRef="{1}" />`, site())).toBeNull()
   })
 })
 

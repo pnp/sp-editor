@@ -44,6 +44,8 @@ export interface IListInfo {
   id: string
   title: string
   url: string
+  /** System lists such as TaxonomyHiddenList. */
+  hidden?: boolean
 }
 
 export interface ISiteSchema {

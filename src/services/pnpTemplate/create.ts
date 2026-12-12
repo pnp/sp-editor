@@ -23,6 +23,8 @@ export type ColumnKind =
   | 'User'
   | 'UserMulti'
   | 'Calculated'
+  | 'Lookup'
+  | 'LookupMulti'
 
 export type CalculatedResult = 'Text' | 'Number' | 'Currency' | 'DateTime' | 'Boolean'
 
@@ -39,7 +41,34 @@ export const COLUMN_KINDS: { key: ColumnKind; text: string }[] = [
   { key: 'User', text: 'Person or group' },
   { key: 'UserMulti', text: 'Person or group (multiple)' },
   { key: 'Calculated', text: 'Calculated (formula)' },
+  { key: 'Lookup', text: 'Lookup (information from another list)' },
+  { key: 'LookupMulti', text: 'Lookup (multiple values)' },
 ]
+
+/** Column types a lookup can show from its list (as SharePoint's own form offers). */
+const LOOKUP_SHOW_TYPES = new Set(['Text', 'Number', 'Integer', 'Counter', 'DateTime', 'Calculated'])
+
+export interface ILookupTarget {
+  internalName: string
+  title: string
+  type: string
+}
+
+/** The columns of a list that a lookup can show, Title first. */
+export async function readLookupTargets(run: RunRequests, listId: string): Promise<ILookupTarget[]> {
+  const [res] = await run([
+    {
+      method: 'GET',
+      url: `_api/web/lists(guid'${normalizeGuid(listId)}')/fields?$select=InternalName,Title,TypeAsString,Hidden`,
+      label: 'list columns',
+    },
+  ])
+  if (!res?.ok) throw new Error(`Could not read the list's columns: ${res?.error ?? 'no answer'}`)
+  return (res.data.value as any[])
+    .filter((f) => LOOKUP_SHOW_TYPES.has(f.TypeAsString) && (!f.Hidden || f.InternalName === 'ID'))
+    .map((f) => ({ internalName: f.InternalName, title: f.Title, type: f.TypeAsString }))
+    .sort((a, b) => Number(b.internalName === 'Title') - Number(a.internalName === 'Title') || a.title.localeCompare(b.title))
+}
 
 export const CALCULATED_RESULTS: { key: CalculatedResult; text: string }[] = [
   { key: 'Text', text: 'Single line of text' },
@@ -153,6 +182,9 @@ export interface IColumnDraft {
   /** Calculated; number, currency and date options above apply to the result. */
   formula: string
   resultType: CalculatedResult
+  /** Lookup and LookupMulti */
+  lookupListId: string
+  lookupShowField: string
 }
 
 export const newGuid = () => crypto.randomUUID().toLowerCase()
@@ -185,6 +217,8 @@ export function newColumnDraft(): IColumnDraft {
     allowGroups: false,
     formula: '',
     resultType: 'Text',
+    lookupListId: '',
+    lookupShowField: 'Title',
   }
 }
 
@@ -199,8 +233,11 @@ export function internalNameFrom(displayName: string): string {
 
 const isNumber = (v: string) => v.trim() !== '' && !isNaN(Number(v))
 
-/** Field SchemaXml for a draft. A calculated column needs the site columns to resolve its formula. */
-export function buildFieldXml(d: IColumnDraft, fields: ISiteColumn[] = []): string {
+/**
+ * Field SchemaXml for a draft. A calculated column needs the site columns to resolve its formula;
+ * a lookup needs the web ID of its list.
+ */
+export function buildFieldXml(d: IColumnDraft, fields: ISiteColumn[] = [], webId = ''): string {
   const doc = document.implementation.createDocument(null, 'Field', null)
   const field = doc.documentElement
   const set = (name: string, value: string | number | boolean) =>
@@ -251,6 +288,13 @@ export function buildFieldXml(d: IColumnDraft, fields: ISiteColumn[] = []): stri
       }
       break
     }
+    case 'Lookup':
+    case 'LookupMulti':
+      set('List', `{${normalizeGuid(d.lookupListId)}}`)
+      if (webId) set('WebId', `{${normalizeGuid(webId)}}`)
+      set('ShowField', d.lookupShowField)
+      if (d.kind === 'LookupMulti') set('Mult', true)
+      break
     case 'Text':
       set('MaxLength', d.maxLength)
       break
@@ -326,6 +370,12 @@ export function validateColumn(d: IColumnDraft, schema: ISiteSchema): DraftError
     if (isNumber(d.min) && isNumber(d.max) && Number(d.min) > Number(d.max)) e.max = 'Must be at least the minimum.'
     if (d.decimals.trim() && !/^[0-5]$/.test(d.decimals.trim())) e.decimals = 'From 0 to 5.'
   }
+  if (d.kind === 'Lookup' || d.kind === 'LookupMulti') {
+    const listId = normalizeGuid(d.lookupListId)
+    if (!listId) e.lookupListId = 'Pick the list to get information from.'
+    else if (!schema.lists.some((l) => l.id === listId)) e.lookupListId = "That list isn't on this site."
+    if (!d.lookupShowField) e.lookupShowField = 'Pick the column to show.'
+  }
   if (d.kind === 'Calculated') {
     if (!d.formula.trim()) e.formula = 'Enter a formula, e.g. =[Start date]+7'
     else {
@@ -353,8 +403,10 @@ export function draftFromSchema(schemaXml: string, schema: ISiteSchema): IColumn
   const attr = (name: string) => f.getAttribute(name) ?? ''
   const isTrue = (name: string) => attr(name).toUpperCase() === 'TRUE'
   const type = attr('Type')
-  const kind = (type === 'User' && isTrue('Mult') ? 'UserMulti' : type) as ColumnKind
+  const kind = ((type === 'User' || type === 'Lookup') && isTrue('Mult') ? type + 'Multi' : type) as ColumnKind
   if (!COLUMN_KINDS.some((k) => k.key === kind)) return null
+  // A dependent lookup (extra column shown from the list) belongs to its primary lookup.
+  if ((kind === 'Lookup' || kind === 'LookupMulti') && attr('FieldRef')) return null
 
   const d = newColumnDraft()
   d.kind = kind
@@ -384,6 +436,10 @@ export function draftFromSchema(schemaXml: string, schema: ISiteSchema): IColumn
   }
   if (kind === 'URL') d.urlFormat = attr('Format') === 'Image' ? 'Image' : 'Hyperlink'
   d.allowGroups = attr('UserSelectionMode') === 'PeopleAndGroups' || attr('UserSelectionMode') === '1'
+  if (kind === 'Lookup' || kind === 'LookupMulti') {
+    d.lookupListId = normalizeGuid(attr('List'))
+    d.lookupShowField = attr('ShowField') || 'Title'
+  }
   if (kind === 'Calculated') {
     d.formula = Array.from(f.children).find((c) => c.tagName === 'Formula')?.textContent ?? ''
     const result = attr('ResultType') as CalculatedResult
@@ -529,14 +585,15 @@ async function must(run: RunRequests, requests: ISpRequest[]): Promise<ISpRespon
 export async function createColumn(
   run: RunRequests,
   d: IColumnDraft,
-  fields: ISiteColumn[] = []
+  fields: ISiteColumn[] = [],
+  webId = ''
 ): Promise<{ id: string; internalName: string }> {
   const id = normalizeGuid(d.id)
   await must(run, [
     {
       method: 'POST',
       url: '_api/web/fields/CreateFieldAsXml',
-      body: JSON.stringify({ parameters: { SchemaXml: buildFieldXml(d, fields), Options: 8 } }),
+      body: JSON.stringify({ parameters: { SchemaXml: buildFieldXml(d, fields, webId), Options: 8 } }),
       label: 'Create column',
     },
   ])

@@ -36,7 +36,7 @@ export async function readSiteSchema(run: RunRequests): Promise<ISiteSchema> {
       { method: 'GET', url: `_api/web/contenttypes?$select=${CT_SELECT}&$expand=FieldLinks`, label: 'content types' },
       {
         method: 'GET',
-        url: '_api/web/lists?$select=Id,Title,RootFolder/ServerRelativeUrl&$expand=RootFolder',
+        url: '_api/web/lists?$select=Id,Title,Hidden,RootFolder/ServerRelativeUrl&$expand=RootFolder',
         label: 'lists',
       },
     ],
@@ -92,6 +92,7 @@ export async function readSiteSchema(run: RunRequests): Promise<ISiteSchema> {
       id: normalizeGuid(l.Id),
       title: l.Title,
       url: l.RootFolder?.ServerRelativeUrl || '',
+      hidden: !!l.Hidden,
     })),
   }
   markFeatureContentTypes(schema)

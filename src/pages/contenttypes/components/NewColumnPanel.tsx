@@ -29,6 +29,8 @@ import {
   CALCULATED_RESULTS,
   CalculatedResult,
   checkFormula,
+  ILookupTarget,
+  readLookupTargets,
   formulaColumns,
   COLUMN_KINDS,
   ColumnKind,
@@ -69,6 +71,9 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
   const [insertKey, setInsertKey] = useState(0)
   const [showFunctions, setShowFunctions] = useState(false)
   const [functionFilter, setFunctionFilter] = useState('')
+  /** Columns of the picked lookup list; null while loading or before a list is picked. */
+  const [lookupTargets, setLookupTargets] = useState<ILookupTarget[] | null>(null)
+  const [lookupError, setLookupError] = useState('')
 
   useEffect(() => {
     if (!isOpen) return
@@ -91,7 +96,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
 
   const xml = useMemo(() => {
     try {
-      return prettyXml(buildFieldXml(draft, schema.fields))
+      return prettyXml(buildFieldXml(draft, schema.fields, schema.webId))
     } catch {
       return ''
     }
@@ -107,7 +112,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
     setBusy(true)
     setError('')
     try {
-      const created = await createColumn(run, draft, schema.fields)
+      const created = await createColumn(run, draft, schema.fields, schema.webId)
       onCreated(created.internalName || draft.internalName, draft.displayName, created.id)
     } catch (e: any) {
       setError(e?.message || String(e))
@@ -151,6 +156,34 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
     const t = functionFilter.trim().toLowerCase()
     return !t || `${f.name} ${f.description} ${f.category}`.toLowerCase().includes(t)
   })
+
+  const isLookup = draft.kind === 'Lookup' || draft.kind === 'LookupMulti'
+  const lookupListId = isLookup ? draft.lookupListId : ''
+  useEffect(() => {
+    setLookupTargets(null)
+    setLookupError('')
+    if (!lookupListId) return
+    let cancelled = false
+    readLookupTargets(run, lookupListId)
+      .then((targets) => {
+        if (cancelled) return
+        setLookupTargets(targets)
+        // Keep the picked column if this list has it, else default to Title.
+        setDraft((d) =>
+          targets.some((t) => t.internalName === d.lookupShowField)
+            ? d
+            : { ...d, lookupShowField: targets.find((t) => t.internalName === 'Title')?.internalName ?? targets[0]?.internalName ?? '' }
+        )
+      })
+      .catch((e: any) => !cancelled && setLookupError(e?.message || String(e)))
+    return () => {
+      cancelled = true
+    }
+  }, [run, lookupListId])
+  const listOptions = useMemo(
+    () => schema.lists.filter((l) => !l.hidden).sort((a, b) => a.title.localeCompare(b.title)).map((l) => ({ key: l.id, text: l.title, title: l.url })),
+    [schema]
+  )
 
   const isChoice = draft.kind === 'Choice' || draft.kind === 'MultiChoice'
   const isNumber = draft.kind === 'Number' || draft.kind === 'Currency'
@@ -226,6 +259,36 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
         <TextField label="Description" multiline rows={2} value={draft.description} onChange={(_, v = '') => update({ description: v })} />
         {draft.kind !== 'Calculated' && (
           <Toggle label="Require a value" checked={draft.required} onChange={(_, v) => update({ required: !!v })} />
+        )}
+
+        {isLookup && (
+          <>
+            <Dropdown
+              label="Get information from"
+              required
+              placeholder="Pick a list on this site"
+              selectedKey={draft.lookupListId || null}
+              options={listOptions}
+              errorMessage={err('lookupListId')}
+              onChange={(_, o) => o && update({ lookupListId: String(o.key) })}
+            />
+            {lookupError && <MessageBar messageBarType={MessageBarType.error}>{lookupError}</MessageBar>}
+            {draft.lookupListId && !lookupTargets && !lookupError && <Spinner size={SpinnerSize.small} label="Reading the list's columns…" labelPosition="right" />}
+            {lookupTargets && (
+              <Dropdown
+                label="In this column"
+                required
+                selectedKey={draft.lookupShowField || null}
+                options={lookupTargets.map((t) => ({ key: t.internalName, text: `${t.title} (${t.internalName})` }))}
+                errorMessage={err('lookupShowField')}
+                onChange={(_, o) => o && update({ lookupShowField: String(o.key) })}
+              />
+            )}
+            <Text variant="small" styles={{ root: { opacity: 0.8 } }}>
+              The column points to this list by its ID, so it only works on this site. Exporting it to another site needs a list
+              with the same title there.
+            </Text>
+          </>
         )}
 
         {draft.kind === 'Calculated' && (
