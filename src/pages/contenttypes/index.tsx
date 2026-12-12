@@ -27,8 +27,8 @@ import SchemaTable from './components/SchemaTable'
 import CodeView from './components/CodeView'
 import { prettyXml } from '../../services/pnpTemplate/fieldSchema'
 import ExportPanel from './components/ExportPanel'
-import ChecksPanel from './components/ChecksPanel'
 import NewColumnPanel from './components/NewColumnPanel'
+import ImportPanel from './components/ImportPanel'
 import NewContentTypePanel from './components/NewContentTypePanel'
 import { contentTypeDraftFrom, draftFromSchema, IColumnDraft, IContentTypeDraft } from '../../services/pnpTemplate/create'
 
@@ -49,6 +49,7 @@ const fieldColumns: IColumn[] = [
   { key: 'title', name: 'Title', fieldName: 'title', minWidth: 150, maxWidth: 260, isResizable: true },
   { key: 'internalName', name: 'Internal name', fieldName: 'internalName', minWidth: 150, maxWidth: 260, isResizable: true },
   { key: 'type', name: 'Type', fieldName: 'type', minWidth: 100, maxWidth: 160, isResizable: true },
+  { key: 'id', name: 'ID', fieldName: 'id', minWidth: 200, maxWidth: 300, isResizable: true },
   {
     key: 'flags',
     name: '',
@@ -93,7 +94,7 @@ const ContentTypesPage = () => {
   const [newCt, setNewCt] = useState<{ initial: IContentTypeDraft | null } | null>(null)
   const [notice, setNotice] = useState<{ text: string; tab: string; filter: string } | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
-  const [checksOpen, setChecksOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -127,11 +128,12 @@ const ContentTypesPage = () => {
       disabled: !schema,
       subMenuProps: {
         items: [
-          { key: 'column', text: 'Column', iconProps: { iconName: 'Column' }, onClick: () => setNewColumn({ initial: null }) },
+          { key: 'column', text: 'Column', iconProps: { iconName: 'InsertColumnsRight' }, onClick: () => setNewColumn({ initial: null }) },
           { key: 'ct', text: 'Content type', iconProps: { iconName: 'Documentation' }, onClick: () => setNewCt({ initial: null }) },
         ],
       },
     },
+    { key: 'import', text: 'Import', iconProps: { iconName: 'Upload' }, disabled: !schema, onClick: () => setImportOpen(true) },
     {
       key: 'export',
       text: selectedCount ? `Export (${selectedCount})` : 'Export',
@@ -151,15 +153,12 @@ const ContentTypesPage = () => {
     },
     { key: 'refresh', text: 'Refresh', iconProps: { iconName: 'Refresh' }, disabled: loading, onClick: () => void load() },
   ]
-  const farCommands: ICommandBarItemProps[] = [
-    { key: 'checks', text: 'Compatibility checks', iconProps: { iconName: 'TestBeaker' }, onClick: () => setChecksOpen(true) },
-  ]
 
   return (
     <IonPage>
       <Header title="Columns & Content Types" showOnLoad={false} headline="" content="" />
       <Stack tokens={{ childrenGap: 8 }} styles={{ root: { padding: '0 20px' } }}>
-        <CommandBar items={commands} farItems={farCommands} styles={{ root: { padding: 0 } }} />
+        <CommandBar items={commands} styles={{ root: { padding: 0 } }} />
         {error && <MessageBar messageBarType={MessageBarType.error}>{error}</MessageBar>}
         {notice && (
           <MessageBar messageBarType={MessageBarType.success} onDismiss={() => setNotice(null)}>
@@ -304,7 +303,9 @@ const ContentTypesPage = () => {
             }}
           />
         )}
-        <ChecksPanel isOpen={checksOpen} onDismiss={() => setChecksOpen(false)} run={run} />
+        {schema && (
+          <ImportPanel isOpen={importOpen} onDismiss={() => setImportOpen(false)} run={run} schema={schema} onImported={() => load()} />
+        )}
       </IonContent>
     </IonPage>
   )

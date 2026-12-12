@@ -66,6 +66,11 @@ export interface ITermSetOption {
   id: string
   name: string
   group: string
+  /** All names of the set, in every language. */
+  names: string[]
+  /** 'siteCollection' for the site collection's own group. */
+  groupScope: string
+  groupId: string
 }
 
 export async function readTaxonomyContext(run: RunRequests): Promise<ITaxonomyContext> {
@@ -88,6 +93,20 @@ export async function readTaxonomyContext(run: RunRequests): Promise<ITaxonomyCo
   }
 }
 
+export interface ITermGroup {
+  id: string
+  name: string
+  /** 'global', 'system' or 'siteCollection'. */
+  scope: string
+}
+
+/** Term groups the site can see, the site collection's own group included. */
+export async function readTermGroups(run: RunRequests): Promise<ITermGroup[]> {
+  const [groups] = await run([{ method: 'GET', url: '_api/v2.1/termStore/groups', label: 'term groups' }])
+  if (!groups?.ok) throw new Error(`Could not read the term groups: ${groups?.error ?? 'no answer'}`)
+  return ((groups.data.value || []) as any[]).map((g) => ({ id: g.id, name: g.displayName, scope: g.scope ?? '' }))
+}
+
 /** All term sets the site can use, by group (the site collection's own group included). */
 export async function readTermSets(run: RunRequests): Promise<ITermSetOption[]> {
   const [groups] = await run([{ method: 'GET', url: '_api/v2.1/termStore/groups', label: 'term groups' }])
@@ -101,7 +120,15 @@ export async function readTermSets(run: RunRequests): Promise<ITermSetOption[]> 
   sets.forEach((res, i) => {
     if (!res.ok) return
     for (const set of res.data.value || []) {
-      options.push({ id: normalizeGuid(set.id), name: set.localizedNames?.[0]?.name ?? set.id, group: list[i].displayName })
+      const names: string[] = (set.localizedNames || []).map((n: any) => n.name)
+      options.push({
+        id: normalizeGuid(set.id),
+        name: names[0] ?? set.id,
+        group: list[i].displayName,
+        names,
+        groupScope: list[i].scope ?? '',
+        groupId: list[i].id,
+      })
     }
   })
   return options.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name))
