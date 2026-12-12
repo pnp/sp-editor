@@ -149,3 +149,14 @@ export function setFieldLinkProperties(
   actions += `<Method Name="Update" Id="${id++}" ObjectPathId="1"><Parameters><Parameter Type="Boolean">${updateChildren}</Parameter></Parameters></Method>`
   return request(actions, paths)
 }
+
+/** Adds an existing site column to a list (list.Fields.Add(field)). */
+export function addFieldToList(siteId: string, webId: string, listId: string, fieldId: string): string {
+  return request(
+    `<ObjectPath Id="5" ObjectPathId="4" />`,
+    `<Identity Id="1" Name="${fieldIdentity(siteId, webId, fieldId)}" />` +
+      `<Identity Id="2" Name="${webIdentity(siteId, webId)}:list:${listId}" />` +
+      `<Property Id="3" ParentId="2" Name="Fields" />` +
+      `<Method Id="4" ParentId="3" Name="Add"><Parameters><Parameter ObjectPathId="1" /></Parameters></Method>`
+  )
+}

@@ -74,8 +74,8 @@ const ChecksPanel = ({ isOpen, onDismiss, run }: { isOpen: boolean; onDismiss: (
     >
       <Stack tokens={{ childrenGap: 12 }}>
         <MessageBar messageBarType={MessageBarType.warning}>
-          These checks create two site columns, a content type, a list and a view on the site open in this tab, all named
-          "SPETest…", and delete them at the end. Use a test site; you need permission to manage lists and content types.
+          These checks create site columns (including a managed metadata column linked to one of your term sets), a
+          content type, a list and a view on the site open in this tab, all named "SPETest…", and delete them at the end. Use a test site; you need permission to manage lists and content types.
         </MessageBar>
         <Stack horizontal verticalAlign="center" tokens={{ childrenGap: 12 }}>
           <PrimaryButton text="Run checks" disabled={running} onClick={start} />

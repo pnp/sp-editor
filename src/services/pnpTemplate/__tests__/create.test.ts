@@ -1,5 +1,6 @@
 import {
   buildFieldXml,
+  buildNoteXml,
   checkFormula,
   contentTypeDraftFrom,
   draftFromSchema,
@@ -82,7 +83,51 @@ describe('columns', () => {
       site()
     )!
     expect(d).toMatchObject({ kind: 'Choice', displayName: 'Status (copy)', internalName: 'StatusCopy', group: 'Projects', choices: ['Open', 'Done'], choiceFormat: 'RadioButtons', fillIn: true, choiceDefault: 'Open' })
-    expect(draftFromSchema('<Field Type="TaxonomyFieldType" DisplayName="C" />', site())).toBeNull()
+    expect(draftFromSchema('<Field Type="Geolocation" DisplayName="C" />', site())).toBeNull()
+  })
+})
+
+describe('managed metadata columns', () => {
+  const taxonomy = { sspId: '6b66adb0-a79c-4f80-a4ea-35d31543bffd', hiddenListId: 'aaaaaaaa-0000-0000-0000-000000000001', rootWebId: 'bbbbbbbb-0000-0000-0000-000000000001', language: 1035 }
+  const base = {
+    ...newColumnDraft(),
+    id: '0f0e0d0c-1111-2222-3333-444455556666',
+    noteId: '0f0e0d0c-1111-2222-3333-777777777777',
+    internalName: 'Region',
+    displayName: 'Region',
+    kind: 'TaxonomyFieldTypeMulti' as const,
+    termSetId: 'CCCCCCCC-0000-0000-0000-000000000001',
+    allowFillIn: true,
+  }
+
+  it('builds the column with term store, term set and note column, like check 9', () => {
+    const xml = buildFieldXml(base, [], '', taxonomy)
+    expect(xml).toContain('Type="TaxonomyFieldTypeMulti"')
+    expect(xml).toContain('ShowField="Term1035" Mult="TRUE" Sortable="FALSE" List="{aaaaaaaa-0000-0000-0000-000000000001}" WebId="{bbbbbbbb-0000-0000-0000-000000000001}"')
+    expect(xml).toContain('<Name>SspId</Name><Value xmlns:q1="http://www.w3.org/2001/XMLSchema" p4:type="q1:string" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">6b66adb0-a79c-4f80-a4ea-35d31543bffd</Value>')
+    expect(xml).toContain('<Name>TermSetId</Name><Value xmlns:q1="http://www.w3.org/2001/XMLSchema" p4:type="q1:string" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">cccccccc-0000-0000-0000-000000000001</Value>')
+    expect(xml).toContain('<Name>TextField</Name><Value xmlns:q1="http://www.w3.org/2001/XMLSchema" p4:type="q1:string" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">{0f0e0d0c-1111-2222-3333-777777777777}</Value>')
+    expect(xml).toContain('<Name>Open</Name><Value xmlns:q1="http://www.w3.org/2001/XMLSchema" p4:type="q1:boolean" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">true</Value>')
+    expect(xml).toMatch(/<Default\/><Customization>.*<\/Customization><\/Field>$/)
+    expect(buildNoteXml(base)).toBe(
+      '<Field ID="{0f0e0d0c-1111-2222-3333-777777777777}" Type="Note" Name="RegionTaxHTField0" StaticName="RegionTaxHTField0" DisplayName="Region_0" Group="Custom Columns" Hidden="TRUE" CanToggleHidden="TRUE" ShowInViewForms="FALSE" Required="FALSE"/>'
+    )
+  })
+
+  it('requires a term set and a free note column', () => {
+    const s = site()
+    s.fields.push(column('44444444-0000-0000-0000-000000000001', 'RegionTaxHTField0', 'Note', '<Field />'))
+    const e = validateColumn({ ...base, termSetId: '' }, s)
+    expect(e.termSetId).toMatch(/Pick a term set/)
+    expect(e.internalName).toMatch(/RegionTaxHTField0 already exists/)
+    expect(validateColumn({ ...base, noteId: base.id }, site()).noteId).toMatch(/already exists/)
+    expect(validateColumn(base, site())).toEqual({})
+  })
+
+  it('copies the term set and options with a new note column', () => {
+    const d = draftFromSchema(buildFieldXml(base, [], '', taxonomy), site())!
+    expect(d).toMatchObject({ kind: 'TaxonomyFieldTypeMulti', termSetId: 'cccccccc-0000-0000-0000-000000000001', allowFillIn: true, showPath: false })
+    expect(d.noteId).not.toBe(base.noteId)
   })
 })
 

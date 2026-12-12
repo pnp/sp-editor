@@ -25,6 +25,8 @@ export type ColumnKind =
   | 'Calculated'
   | 'Lookup'
   | 'LookupMulti'
+  | 'TaxonomyFieldType'
+  | 'TaxonomyFieldTypeMulti'
 
 export type CalculatedResult = 'Text' | 'Number' | 'Currency' | 'DateTime' | 'Boolean'
 
@@ -43,7 +45,70 @@ export const COLUMN_KINDS: { key: ColumnKind; text: string }[] = [
   { key: 'Calculated', text: 'Calculated (formula)' },
   { key: 'Lookup', text: 'Lookup (information from another list)' },
   { key: 'LookupMulti', text: 'Lookup (multiple values)' },
+  { key: 'TaxonomyFieldType', text: 'Managed metadata' },
+  { key: 'TaxonomyFieldTypeMulti', text: 'Managed metadata (multiple values)' },
 ]
+
+export const isTaxonomyKind = (kind: ColumnKind) => kind === 'TaxonomyFieldType' || kind === 'TaxonomyFieldTypeMulti'
+
+/** What every managed metadata column on the site points to. */
+export interface ITaxonomyContext {
+  /** Term store ID (the column's SspId). */
+  sspId: string
+  /** TaxonomyHiddenList in the root web, where used terms are cached. */
+  hiddenListId: string
+  rootWebId: string
+  /** Web language, for ShowField="Term1033". */
+  language: number
+}
+
+export interface ITermSetOption {
+  id: string
+  name: string
+  group: string
+}
+
+export async function readTaxonomyContext(run: RunRequests): Promise<ITaxonomyContext> {
+  const [store, list, root, web] = await run(
+    [
+      { method: 'GET', url: '_api/v2.1/termStore?$select=id', label: 'term store' },
+      { method: 'GET', url: "_api/site/rootweb/lists/getbytitle('TaxonomyHiddenList')?$select=Id", label: 'TaxonomyHiddenList' },
+      { method: 'GET', url: '_api/site/rootweb?$select=Id', label: 'root web' },
+      { method: 'GET', url: '_api/web?$select=Language', label: 'web' },
+    ],
+    false
+  )
+  const failed = [store, list, root, web].find((r) => !r?.ok)
+  if (failed) throw new Error(`Could not read ${failed.label}: ${failed.error}`)
+  return {
+    sspId: normalizeGuid(store.data.id),
+    hiddenListId: normalizeGuid(list.data.Id),
+    rootWebId: normalizeGuid(root.data.Id),
+    language: Number(web.data.Language) || 1033,
+  }
+}
+
+/** All term sets the site can use, by group (the site collection's own group included). */
+export async function readTermSets(run: RunRequests): Promise<ITermSetOption[]> {
+  const [groups] = await run([{ method: 'GET', url: '_api/v2.1/termStore/groups', label: 'term groups' }])
+  if (!groups?.ok) throw new Error(`Could not read the term groups: ${groups?.error ?? 'no answer'}`)
+  const list: any[] = groups.data.value || []
+  const sets = await run(
+    list.map((g) => ({ method: 'GET' as const, url: `_api/v2.1/termStore/groups/${g.id}/sets`, label: g.displayName })),
+    false
+  )
+  const options: ITermSetOption[] = []
+  sets.forEach((res, i) => {
+    if (!res.ok) return
+    for (const set of res.data.value || []) {
+      options.push({ id: normalizeGuid(set.id), name: set.localizedNames?.[0]?.name ?? set.id, group: list[i].displayName })
+    }
+  })
+  return options.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name))
+}
+
+/** The hidden note column that stores a managed metadata column's values as text. */
+export const noteNameFor = (internalName: string) => `${internalName}TaxHTField0`
 
 /** Column types a lookup can show from its list (as SharePoint's own form offers). */
 const LOOKUP_SHOW_TYPES = new Set(['Text', 'Number', 'Integer', 'Counter', 'DateTime', 'Calculated'])
@@ -185,6 +250,14 @@ export interface IColumnDraft {
   /** Lookup and LookupMulti */
   lookupListId: string
   lookupShowField: string
+  /** TaxonomyFieldType and TaxonomyFieldTypeMulti */
+  termSetId: string
+  /** Users can add new terms to the term set while editing. */
+  allowFillIn: boolean
+  /** Show the full path, e.g. Europe:Finland:Helsinki. */
+  showPath: boolean
+  /** ID of the hidden note column. */
+  noteId: string
 }
 
 export const newGuid = () => crypto.randomUUID().toLowerCase()
@@ -219,6 +292,10 @@ export function newColumnDraft(): IColumnDraft {
     resultType: 'Text',
     lookupListId: '',
     lookupShowField: 'Title',
+    termSetId: '',
+    allowFillIn: false,
+    showPath: false,
+    noteId: newGuid(),
   }
 }
 
@@ -237,7 +314,7 @@ const isNumber = (v: string) => v.trim() !== '' && !isNaN(Number(v))
  * Field SchemaXml for a draft. A calculated column needs the site columns to resolve its formula;
  * a lookup needs the web ID of its list.
  */
-export function buildFieldXml(d: IColumnDraft, fields: ISiteColumn[] = [], webId = ''): string {
+export function buildFieldXml(d: IColumnDraft, fields: ISiteColumn[] = [], webId = '', taxonomy?: ITaxonomyContext): string {
   const doc = document.implementation.createDocument(null, 'Field', null)
   const field = doc.documentElement
   const set = (name: string, value: string | number | boolean) =>
@@ -288,6 +365,15 @@ export function buildFieldXml(d: IColumnDraft, fields: ISiteColumn[] = [], webId
       }
       break
     }
+    case 'TaxonomyFieldType':
+    case 'TaxonomyFieldTypeMulti':
+      set('ShowField', `Term${taxonomy?.language ?? 1033}`)
+      set('Mult', d.kind === 'TaxonomyFieldTypeMulti')
+      if (d.kind === 'TaxonomyFieldTypeMulti') set('Sortable', false)
+      set('List', `{${taxonomy?.hiddenListId ?? '00000000-0000-0000-0000-000000000000'}}`)
+      set('WebId', `{${taxonomy?.rootWebId ?? '00000000-0000-0000-0000-000000000000'}}`)
+      child('Default', '')
+      break
     case 'Lookup':
     case 'LookupMulti':
       set('List', `{${normalizeGuid(d.lookupListId)}}`)
@@ -339,6 +425,47 @@ export function buildFieldXml(d: IColumnDraft, fields: ISiteColumn[] = [], webId
       if (d.kind === 'UserMulti') set('Mult', true)
       break
   }
+  const xml = serializeXml(field)
+  return isTaxonomyKind(d.kind) ? xml.replace(/<\/Field>$/, taxonomyCustomization(d, taxonomy) + '</Field>') : xml
+}
+
+/** The <Customization> SharePoint expects on a managed metadata column, as it writes it itself. */
+function taxonomyCustomization(d: IColumnDraft, taxonomy?: ITaxonomyContext): string {
+  const value = (type: string, v: string) =>
+    `<Value xmlns:q1="http://www.w3.org/2001/XMLSchema" p4:type="q1:${type}" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">${v}</Value>`
+  const prop = (name: string, type: string, v: string) => `<Property><Name>${name}</Name>${value(type, v)}</Property>`
+  return (
+    '<Customization><ArrayOfProperty>' +
+    prop('SspId', 'string', taxonomy?.sspId ?? '') +
+    prop('TermSetId', 'string', normalizeGuid(d.termSetId)) +
+    prop('AnchorId', 'string', '00000000-0000-0000-0000-000000000000') +
+    prop('TextField', 'string', `{${normalizeGuid(d.noteId)}}`) +
+    prop('IsPathRendered', 'boolean', String(d.showPath)) +
+    prop('IsKeyword', 'boolean', 'false') +
+    prop('Open', 'boolean', String(d.allowFillIn)) +
+    prop('CreateValuesInEditForm', 'boolean', String(d.allowFillIn)) +
+    '</ArrayOfProperty></Customization>'
+  )
+}
+
+/** The hidden note column for a managed metadata draft. */
+export function buildNoteXml(d: IColumnDraft): string {
+  const doc = document.implementation.createDocument(null, 'Field', null)
+  const field = doc.documentElement
+  const name = noteNameFor(d.internalName)
+  const attrs: [string, string][] = [
+    ['ID', `{${normalizeGuid(d.noteId)}}`],
+    ['Type', 'Note'],
+    ['Name', name],
+    ['StaticName', name],
+    ['DisplayName', `${d.displayName}_0`],
+    ['Group', d.group],
+    ['Hidden', 'TRUE'],
+    ['CanToggleHidden', 'TRUE'],
+    ['ShowInViewForms', 'FALSE'],
+    ['Required', 'FALSE'],
+  ]
+  for (const [k, v] of attrs) field.setAttribute(k, v)
   return serializeXml(field)
 }
 
@@ -369,6 +496,14 @@ export function validateColumn(d: IColumnDraft, schema: ISiteSchema): DraftError
     if (d.max.trim() && !isNumber(d.max)) e.max = 'Enter a number.'
     if (isNumber(d.min) && isNumber(d.max) && Number(d.min) > Number(d.max)) e.max = 'Must be at least the minimum.'
     if (d.decimals.trim() && !/^[0-5]$/.test(d.decimals.trim())) e.decimals = 'From 0 to 5.'
+  }
+  if (isTaxonomyKind(d.kind)) {
+    if (!normalizeGuid(d.termSetId)) e.termSetId = 'Pick a term set.'
+    const noteId = normalizeGuid(d.noteId)
+    if (!noteId) e.noteId = 'Enter a GUID.'
+    else if (noteId === normalizeGuid(d.id) || schema.fields.some((f) => f.id === noteId)) e.noteId = 'A column with this ID already exists.'
+    if (d.internalName && schema.fields.some((f) => f.internalName.toLowerCase() === noteNameFor(d.internalName).toLowerCase()))
+      e.internalName = `The hidden note column ${noteNameFor(d.internalName)} already exists.`
   }
   if (d.kind === 'Lookup' || d.kind === 'LookupMulti') {
     const listId = normalizeGuid(d.lookupListId)
@@ -436,6 +571,14 @@ export function draftFromSchema(schemaXml: string, schema: ISiteSchema): IColumn
   }
   if (kind === 'URL') d.urlFormat = attr('Format') === 'Image' ? 'Image' : 'Hyperlink'
   d.allowGroups = attr('UserSelectionMode') === 'PeopleAndGroups' || attr('UserSelectionMode') === '1'
+  if (isTaxonomyKind(kind)) {
+    const property = (name: string) =>
+      Array.from(f.getElementsByTagName('Property')).find((p) => p.getElementsByTagName('Name')[0]?.textContent === name)?.getElementsByTagName('Value')[0]
+        ?.textContent ?? ''
+    d.termSetId = normalizeGuid(property('TermSetId'))
+    d.allowFillIn = property('Open').toLowerCase() === 'true'
+    d.showPath = property('IsPathRendered').toLowerCase() === 'true'
+  }
   if (kind === 'Lookup' || kind === 'LookupMulti') {
     d.lookupListId = normalizeGuid(attr('List'))
     d.lookupShowField = attr('ShowField') || 'Title'
@@ -586,9 +729,38 @@ export async function createColumn(
   run: RunRequests,
   d: IColumnDraft,
   fields: ISiteColumn[] = [],
-  webId = ''
+  webId = '',
+  taxonomy?: ITaxonomyContext
 ): Promise<{ id: string; internalName: string }> {
   const id = normalizeGuid(d.id)
+  if (isTaxonomyKind(d.kind)) {
+    if (!taxonomy) throw new Error('The term store details are not loaded yet.')
+    await must(run, [
+      {
+        method: 'POST',
+        url: '_api/web/fields/CreateFieldAsXml',
+        body: JSON.stringify({ parameters: { SchemaXml: buildNoteXml(d), Options: 8 } }),
+        label: 'Create note column',
+      },
+    ])
+    try {
+      await must(run, [
+        {
+          method: 'POST',
+          url: '_api/web/fields/CreateFieldAsXml',
+          body: JSON.stringify({ parameters: { SchemaXml: buildFieldXml(d, fields, webId, taxonomy), Options: 8 } }),
+          label: 'Create column',
+        },
+      ])
+    } catch (e) {
+      await run([{ method: 'DELETE', url: `_api/web/fields(guid'${normalizeGuid(d.noteId)}')`, label: 'Remove note column' }], false)
+      throw e
+    }
+    const [read] = await must(run, [{ method: 'GET', url: `_api/web/fields(guid'${id}')`, label: 'Read column' }])
+    if (read.data?.IsTermSetValid === false)
+      throw new Error(`The column was created, but SharePoint says its term set isn't valid. Check it in site settings.`)
+    return { id: normalizeGuid(read.data?.Id), internalName: read.data?.InternalName }
+  }
   await must(run, [
     {
       method: 'POST',

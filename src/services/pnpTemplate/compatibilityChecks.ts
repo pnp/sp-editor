@@ -23,6 +23,10 @@ export const CHECKS: { key: string; title: string }[] = [
   { key: 'pushChanges', title: 'Update a site column and push the change to lists (CSOM UpdateAndPushChanges)' },
   { key: 'viewXml', title: "Set a view's full XML (REST ListViewXml)" },
   { key: 'termStore', title: 'Read term store and term sets with the SharePoint sign-in (REST /_api/v2.1/termStore)' },
+  {
+    key: 'taxonomy',
+    title: 'Create a managed metadata column linked to a term set, and add it to a list (REST CreateFieldAsXml, CSOM Fields.Add)',
+  },
 ]
 
 const newGuid = () => crypto.randomUUID()
@@ -70,7 +74,7 @@ export async function runCompatibilityChecks(
   try {
     const [site, web] = await must(run, [
       { method: 'GET', url: '_api/site?$select=Id', label: 'Read site' },
-      { method: 'GET', url: '_api/web?$select=Id,ServerRelativeUrl', label: 'Read web' },
+      { method: 'GET', url: '_api/web?$select=Id,ServerRelativeUrl,Language', label: 'Read web' },
     ])
     const siteId: string = site.data.Id
     const webId: string = web.data.Id
@@ -345,6 +349,98 @@ export async function runCompatibilityChecks(
       const ssp = kw?.ok ? /<Name>SspId<\/Name>\s*<Value[^>]*>([^<]+)</.exec(kw.data.SchemaXml)?.[1] : undefined
       if (ssp) sspInfo = sameGuid(ssp, store.data.id) ? 'store id equals the SspId in columns' : `store id ${store.data.id} differs from column SspId ${ssp}`
       return `Term store ${store.data.id}; ${groupList.length} group(s); ${setsInfo}; ${sspInfo}.`
+    })
+
+    // 9. Managed metadata column: hidden note column + taxonomy column, then on a list
+    await check('taxonomy', async () => {
+      const [store, groups] = await must(run, [
+        { method: 'GET', url: '_api/v2.1/termStore?$select=id', label: 'Read term store' },
+        { method: 'GET', url: '_api/v2.1/termStore/groups', label: 'Read term groups' },
+      ])
+      const sspId: string = store.data.id
+      // Prefer a group of the organization's own; System holds the special Keywords set.
+      const groupList: any[] = [...(groups.data.value || [])].sort(
+        (a, b) => Number(a.displayName === 'System') - Number(b.displayName === 'System')
+      )
+      let termSet: { id: string; name: string; group: string } | undefined
+      for (const group of groupList.slice(0, 6)) {
+        const [sets] = await run([{ method: 'GET', url: `_api/v2.1/termStore/groups/${group.id}/sets`, label: 'Read term sets' }], false)
+        const first = sets?.ok ? (sets.data.value || [])[0] : undefined
+        if (first) {
+          termSet = { id: first.id, name: first.localizedNames?.[0]?.name ?? first.id, group: group.displayName }
+          break
+        }
+      }
+      if (!termSet) throw new CheckFailed('No term set found in the term store to link the column to.')
+
+      const [hiddenList, rootWeb] = await must(run, [
+        { method: 'GET', url: "_api/site/rootweb/lists/getbytitle('TaxonomyHiddenList')?$select=Id", label: 'Read TaxonomyHiddenList' },
+        { method: 'GET', url: '_api/site/rootweb?$select=Id', label: 'Read root web' },
+      ])
+
+      const mm = { id: newGuid(), name: `SPETestMM${stamp}` }
+      const note = { id: newGuid(), name: `${mm.name}TaxHTField0` }
+      const value = (type: string, v: string) =>
+        `<Value xmlns:q1="http://www.w3.org/2001/XMLSchema" p4:type="q1:${type}" xmlns:p4="http://www.w3.org/2001/XMLSchema-instance">${v}</Value>`
+      const prop = (name: string, type: string, v: string) => `<Property><Name>${name}</Name>${value(type, v)}</Property>`
+      const noteXml = `<Field Type="Note" ID="{${note.id}}" Name="${note.name}" StaticName="${note.name}" DisplayName="${mm.name}_0" Group="SP Editor Test" Hidden="TRUE" CanToggleHidden="TRUE" ShowInViewForms="FALSE" Required="FALSE" />`
+      const mmXml =
+        `<Field Type="TaxonomyFieldType" ID="{${mm.id}}" Name="${mm.name}" StaticName="${mm.name}" DisplayName="SPE Test MM ${stamp}" Group="SP Editor Test" ` +
+        `ShowField="Term${web.data.Language || 1033}" Required="FALSE" Mult="FALSE" List="{${hiddenList.data.Id}}" WebId="{${rootWeb.data.Id}}">` +
+        `<Default></Default><Customization><ArrayOfProperty>` +
+        prop('SspId', 'string', sspId) +
+        prop('TermSetId', 'string', termSet.id) +
+        prop('AnchorId', 'string', '00000000-0000-0000-0000-000000000000') +
+        prop('TextField', 'string', `{${note.id}}`) +
+        prop('IsPathRendered', 'boolean', 'false') +
+        prop('IsKeyword', 'boolean', 'false') +
+        prop('Open', 'boolean', 'false') +
+        prop('CreateValuesInEditForm', 'boolean', 'false') +
+        `</ArrayOfProperty></Customization></Field>`
+
+      const createField = (xml: string, label: string): ISpRequest => ({
+        method: 'POST',
+        url: '_api/web/fields/CreateFieldAsXml',
+        body: JSON.stringify({ parameters: { SchemaXml: xml, Options: 8 } }),
+        label,
+      })
+      await must(run, [createField(noteXml, 'Create note column')])
+      created.fields.unshift(note.id)
+      await must(run, [createField(mmXml, 'Create managed metadata column')])
+      created.fields.unshift(mm.id) // deleted before its note column
+
+      // SharePoint's own view of the column: linked to the store, term set and note column?
+      const [read] = await must(run, [{ method: 'GET', url: `_api/web/fields(guid'${mm.id}')`, label: 'Read managed metadata column' }])
+      const f = read.data
+      const problems: string[] = []
+      if (f.TypeAsString !== 'TaxonomyFieldType') problems.push(`type is ${f.TypeAsString}`)
+      if (!sameGuid(f.SspId, sspId)) problems.push(`SspId is ${f.SspId}`)
+      if (!sameGuid(f.TermSetId, termSet.id)) problems.push(`TermSetId is ${f.TermSetId}`)
+      if (!sameGuid(f.TextField, note.id)) problems.push(`TextField is ${f.TextField}`)
+      if (f.IsTermSetValid === false) problems.push('SharePoint says the term set is not valid')
+      if (problems.length) throw new CheckFailed(`Column created but not linked correctly: ${problems.join('; ')}.`)
+      const linked = `Linked to term set "${termSet.name}" in group "${termSet.group}"${f.IsTermSetValid === true ? ' (IsTermSetValid)' : ''}`
+
+      if (!created.listId) return `${linked}. Not added to a list: the test list from check 4 wasn't created.`
+      await must(run, [
+        {
+          method: 'POST',
+          url: '_vti_bin/client.svc/ProcessQuery',
+          csom: true,
+          body: csom.addFieldToList(siteId, webId, created.listId, mm.id),
+          label: 'Add to list',
+        },
+      ])
+      const [listField, catchAll] = await run(
+        [
+          { method: 'GET', url: `_api/web/lists(guid'${created.listId}')/fields(guid'${mm.id}')?$select=Id`, label: 'Read list column' },
+          { method: 'GET', url: `_api/web/lists(guid'${created.listId}')/fields/getbyinternalnameortitle('TaxCatchAll')?$select=Id`, label: 'Read TaxCatchAll' },
+        ],
+        false
+      )
+      if (!listField?.ok) throw new CheckFailed(`${linked}, but adding it to the list failed: ${listField?.error}`)
+      if (!catchAll?.ok) throw new CheckFailed(`${linked} and added to the list, but the list has no TaxCatchAll column, so values can't be saved.`)
+      return `${linked}; added to a list with its TaxCatchAll column.`
     })
   } catch (e: any) {
     // Setup failed (reading the site/web); the checks were never started.

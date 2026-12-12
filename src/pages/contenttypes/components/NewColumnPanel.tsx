@@ -17,6 +17,7 @@ import {
   PanelType,
   PrimaryButton,
   SearchBox,
+  SelectableOptionMenuItemType,
   Spinner,
   SpinnerSize,
   Stack,
@@ -30,6 +31,13 @@ import {
   CalculatedResult,
   checkFormula,
   ILookupTarget,
+  isTaxonomyKind,
+  ITaxonomyContext,
+  ITermSetOption,
+  buildNoteXml,
+  noteNameFor,
+  readTaxonomyContext,
+  readTermSets,
   readLookupTargets,
   formulaColumns,
   COLUMN_KINDS,
@@ -94,13 +102,43 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
     return filled ? errors[key] : undefined
   }
 
+  /** Term store details and term sets, read once when managed metadata is picked. */
+  const [taxonomy, setTaxonomy] = useState<ITaxonomyContext | null>(null)
+  const [termSets, setTermSets] = useState<ITermSetOption[] | null>(null)
+  const [taxonomyError, setTaxonomyError] = useState('')
+  const isTaxonomy = isTaxonomyKind(draft.kind)
+  useEffect(() => {
+    if (!isTaxonomy || (taxonomy && termSets)) return
+    let cancelled = false
+    setTaxonomyError('')
+    Promise.all([readTaxonomyContext(run), readTermSets(run)])
+      .then(([context, sets]) => {
+        if (cancelled) return
+        setTaxonomy(context)
+        setTermSets(sets)
+      })
+      .catch((e: any) => !cancelled && setTaxonomyError(e?.message || String(e)))
+    return () => {
+      cancelled = true
+    }
+  }, [isTaxonomy, run, taxonomy, termSets])
+  const termSetOptions = useMemo(() => {
+    const options: { key: string; text: string; itemType?: SelectableOptionMenuItemType }[] = []
+    for (const set of termSets ?? []) {
+      if (!options.some((o) => o.key === 'h-' + set.group)) options.push({ key: 'h-' + set.group, text: set.group, itemType: SelectableOptionMenuItemType.Header })
+      options.push({ key: set.id, text: set.name })
+    }
+    return options
+  }, [termSets])
+
   const xml = useMemo(() => {
     try {
-      return prettyXml(buildFieldXml(draft, schema.fields, schema.webId))
+      const field = prettyXml(buildFieldXml(draft, schema.fields, schema.webId, taxonomy ?? undefined))
+      return isTaxonomyKind(draft.kind) ? `<!-- Hidden note column, created first -->\n${prettyXml(buildNoteXml(draft))}\n\n${field}` : field
     } catch {
       return ''
     }
-  }, [draft, schema])
+  }, [draft, schema, taxonomy])
 
   const groups = useMemo(
     () => Array.from(new Set(schema.fields.map((f) => f.group).filter(Boolean))).sort().map((g) => ({ key: g, text: g })),
@@ -112,7 +150,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
     setBusy(true)
     setError('')
     try {
-      const created = await createColumn(run, draft, schema.fields, schema.webId)
+      const created = await createColumn(run, draft, schema.fields, schema.webId, taxonomy ?? undefined)
       onCreated(created.internalName || draft.internalName, draft.displayName, created.id)
     } catch (e: any) {
       setError(e?.message || String(e))
@@ -199,7 +237,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
         <Stack horizontal tokens={{ childrenGap: 8 }} verticalAlign="center">
           <PrimaryButton
             text="Create"
-            disabled={busy || hasErrors}
+            disabled={busy || hasErrors || (isTaxonomy && !taxonomy)}
             onClick={() => setConfirming(true)}
           />
           <DefaultButton text="Cancel" disabled={busy} onClick={onDismiss} />
@@ -259,6 +297,51 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
         <TextField label="Description" multiline rows={2} value={draft.description} onChange={(_, v = '') => update({ description: v })} />
         {draft.kind !== 'Calculated' && (
           <Toggle label="Require a value" checked={draft.required} onChange={(_, v) => update({ required: !!v })} />
+        )}
+
+        {isTaxonomy && (
+          <>
+            {taxonomyError && <MessageBar messageBarType={MessageBarType.error}>{taxonomyError}</MessageBar>}
+            {!termSets && !taxonomyError && <Spinner size={SpinnerSize.small} label="Reading the term store…" labelPosition="right" />}
+            {termSets && (
+              <ComboBox
+                label="Term set"
+                required
+                autoComplete="on"
+                placeholder={termSets.length ? 'Pick a term set' : 'No term sets found in the term store'}
+                options={termSetOptions}
+                selectedKey={draft.termSetId || null}
+                errorMessage={err('termSetId')}
+                onChange={(_, o) => o && update({ termSetId: String(o.key) })}
+              />
+            )}
+            <Toggle
+              label="Allow users to add new terms"
+              checked={draft.allowFillIn}
+              onChange={(_, v) => update({ allowFillIn: !!v })}
+            />
+            <Toggle
+              label="Show the full path (e.g. Europe:Finland:Helsinki)"
+              checked={draft.showPath}
+              onChange={(_, v) => update({ showPath: !!v })}
+            />
+            <Stack horizontal verticalAlign="end" tokens={{ childrenGap: 4 }}>
+              <TextField
+                label="Hidden note column ID"
+                value={draft.noteId}
+                errorMessage={err('noteId')}
+                description={`Created first as ${noteNameFor(draft.internalName || 'Name')}. SharePoint stores the column's values there as text.`}
+                onChange={(_, v = '') => update({ noteId: v.trim() })}
+                styles={{ root: { flexGrow: 1 } }}
+              />
+              <IconButton
+                iconProps={{ iconName: 'Refresh' }}
+                title="New ID"
+                styles={{ root: { marginBottom: 20 } }}
+                onClick={() => update({ noteId: newGuid() })}
+              />
+            </Stack>
+          </>
         )}
 
         {isLookup && (
