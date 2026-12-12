@@ -24,6 +24,7 @@ export const FEATURE_CONTEXTS: IFeatureContextMeta[] = [
   { key: 'siteproperties', title: 'Site Properties', routes: ['/siteproperties'] },
   { key: 'queryBuilder', title: 'Query Builder', routes: ['/queryBuilder'] },
   { key: 'siteprovisioning', title: 'Site Templates', routes: ['/siteprovisioning'] },
+  { key: 'contenttypes', title: 'Columns & Content Types', routes: ['/contenttypes'] },
   { key: 'themedesigner', title: 'Live Theme Designer', routes: ['/themedesigner'] },
   { key: 'pagewebparts', title: 'Page Web Parts', routes: ['/pagewebparts'] },
   { key: 'fieldCustomizers', title: 'Field Customizers', routes: ['/customizers/fieldcustomizers'] },

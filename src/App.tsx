@@ -68,6 +68,7 @@ import Customizers from './pages/customizers';
 import FieldCustomizersPage from './pages/customizers/fieldcustomizers';
 import FormCustomizersPage from './pages/customizers/formcustomizers';
 import SiteProvisioningPage from './pages/siteprovisioning';
+import ContentTypesPage from './pages/contenttypes';
 import ThemeDesigner from './pages/themedesigner';
 import PageWebParts from './pages/pagewebparts';
 import AiAssistantPanel from './components/aiAssistantPanel/aiAssistantPanel';
@@ -104,6 +105,7 @@ const App = () => {
     fieldCustomizers: <FieldCustomizersPage />,
     formCustomizers: <FormCustomizersPage />,
     siteprovisioning: <SiteProvisioningPage />,
+    contenttypes: <ContentTypesPage />,
     themedesigner: <ThemeDesigner />,
     pagewebparts: <PageWebParts />,
   }
