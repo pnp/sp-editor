@@ -123,3 +123,29 @@ export function createList(list: {
       `</Parameter></Parameters></Method>`
   )
 }
+
+/** Sets Required/Hidden on a content type's field links (FieldLinks.GetById), then ct.Update(updateChildren). */
+export function setFieldLinkProperties(
+  siteId: string,
+  webId: string,
+  ctId: string,
+  links: { id: string; required: boolean; hidden: boolean }[],
+  updateChildren = false
+): string {
+  let actions = ''
+  let paths =
+    `<Identity Id="1" Name="${contentTypeIdentity(siteId, webId, ctId)}" />` +
+    `<Property Id="2" ParentId="1" Name="FieldLinks" />`
+  let id = 10
+  for (const link of links) {
+    const linkPathId = id++
+    paths +=
+      `<Method Id="${linkPathId}" ParentId="2" Name="GetById"><Parameters>` +
+      `<Parameter Type="Guid">{${link.id}}</Parameter></Parameters></Method>`
+    actions +=
+      `<SetProperty Id="${id++}" ObjectPathId="${linkPathId}" Name="Required"><Parameter Type="Boolean">${link.required}</Parameter></SetProperty>` +
+      `<SetProperty Id="${id++}" ObjectPathId="${linkPathId}" Name="Hidden"><Parameter Type="Boolean">${link.hidden}</Parameter></SetProperty>`
+  }
+  actions += `<Method Name="Update" Id="${id++}" ObjectPathId="1"><Parameters><Parameter Type="Boolean">${updateChildren}</Parameter></Parameters></Method>`
+  return request(actions, paths)
+}

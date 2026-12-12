@@ -4,10 +4,8 @@
  * user). Each check creates its own test objects (prefixed "SPETest"); everything
  * created is deleted at the end, also when a check fails.
  */
-import type { ISpRequest, ISpResponse } from '../../pages/contenttypes/chrome/executeRequests'
 import * as csom from './csom'
-
-export type RunRequests = (requests: ISpRequest[], stopOnError?: boolean) => Promise<ISpResponse[]>
+import type { ISpRequest, ISpResponse, RunRequests } from './transport'
 
 export interface ICheckResult {
   key: string
