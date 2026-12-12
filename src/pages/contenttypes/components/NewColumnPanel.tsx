@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChoiceGroup,
   ComboBox,
@@ -7,20 +7,29 @@ import {
   DialogFooter,
   DialogType,
   Dropdown,
+  DropdownMenuItemType,
+  IDropdownOption,
+  Link,
   IconButton,
   MessageBar,
   MessageBarType,
   Panel,
   PanelType,
   PrimaryButton,
+  SearchBox,
   Spinner,
   SpinnerSize,
   Stack,
+  Text,
   TextField,
   Toggle,
 } from '@fluentui/react'
 import {
   buildFieldXml,
+  CALCULATED_RESULTS,
+  CalculatedResult,
+  checkFormula,
+  formulaColumns,
   COLUMN_KINDS,
   ColumnKind,
   createColumn,
@@ -32,6 +41,7 @@ import {
   validateColumn,
 } from '../../../services/pnpTemplate/create'
 import { prettyXml } from '../../../services/pnpTemplate/fieldSchema'
+import { fillSample, FORMULA_FUNCTIONS, FORMULA_SAMPLES } from '../../../services/pnpTemplate/formulaHelp'
 import type { ISiteSchema } from '../../../services/pnpTemplate/model'
 import type { RunRequests } from '../../../services/pnpTemplate/transport'
 import XmlPreview from './XmlPreview'
@@ -54,6 +64,11 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  /** Cursor position in the formula, where "Insert column" puts the reference. */
+  const formulaCursor = useRef<number | null>(null)
+  const [insertKey, setInsertKey] = useState(0)
+  const [showFunctions, setShowFunctions] = useState(false)
+  const [functionFilter, setFunctionFilter] = useState('')
 
   useEffect(() => {
     if (!isOpen) return
@@ -76,11 +91,11 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
 
   const xml = useMemo(() => {
     try {
-      return prettyXml(buildFieldXml(draft))
+      return prettyXml(buildFieldXml(draft, schema.fields))
     } catch {
       return ''
     }
-  }, [draft])
+  }, [draft, schema])
 
   const groups = useMemo(
     () => Array.from(new Set(schema.fields.map((f) => f.group).filter(Boolean))).sort().map((g) => ({ key: g, text: g })),
@@ -92,7 +107,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
     setBusy(true)
     setError('')
     try {
-      const created = await createColumn(run, draft)
+      const created = await createColumn(run, draft, schema.fields)
       onCreated(created.internalName || draft.internalName, draft.displayName, created.id)
     } catch (e: any) {
       setError(e?.message || String(e))
@@ -100,6 +115,42 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
       setBusy(false)
     }
   }
+
+  const usableColumns = useMemo(() => formulaColumns(schema.fields).map((f) => ({ key: f.id, text: f.title, title: f.internalName })), [schema])
+  const trackCursor = (e: React.SyntheticEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    formulaCursor.current = (e.target as HTMLTextAreaElement).selectionStart
+  }
+  /** Inserts text at the formula cursor; caretBack moves the cursor back, e.g. inside "IF()". */
+  const insertText = (text: string, caretBack = 0) => {
+    const formula = draft.formula || '='
+    const at = Math.max(formulaCursor.current ?? formula.length, formula.startsWith('=') ? 1 : 0)
+    update({ formula: formula.slice(0, at) + text + formula.slice(at) })
+    formulaCursor.current = at + text.length - caretBack
+    setInsertKey((k) => k + 1)
+  }
+
+  const sampleOptions = useMemo(() => {
+    const options: IDropdownOption[] = []
+    for (const sample of FORMULA_SAMPLES) {
+      if (!options.some((o) => o.key === 'h-' + sample.category))
+        options.push({ key: 'h-' + sample.category, text: sample.category, itemType: DropdownMenuItemType.Header })
+      options.push({ key: sample.key, text: sample.title })
+    }
+    return options
+  }, [])
+  const applySample = (key: string) => {
+    const sample = FORMULA_SAMPLES.find((x) => x.key === key)
+    if (!sample) return
+    const formula = fillSample(sample, schema.fields)
+    update({ formula, resultType: sample.resultType, decimals: sample.decimals ?? '', percentage: !!sample.percentage, dateOnly: true })
+    formulaCursor.current = formula.length
+    setInsertKey((k) => k + 1)
+  }
+  const formulaWarnings = draft.kind === 'Calculated' && draft.formula.trim() ? checkFormula(draft.formula, schema.fields).warnings : []
+  const functions = FORMULA_FUNCTIONS.filter((f) => {
+    const t = functionFilter.trim().toLowerCase()
+    return !t || `${f.name} ${f.description} ${f.category}`.toLowerCase().includes(t)
+  })
 
   const isChoice = draft.kind === 'Choice' || draft.kind === 'MultiChoice'
   const isNumber = draft.kind === 'Number' || draft.kind === 'Currency'
@@ -173,7 +224,114 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
           onChange={(_, option, __, value) => update({ group: String(option?.key ?? value ?? '') })}
         />
         <TextField label="Description" multiline rows={2} value={draft.description} onChange={(_, v = '') => update({ description: v })} />
-        <Toggle label="Require a value" checked={draft.required} onChange={(_, v) => update({ required: !!v })} />
+        {draft.kind !== 'Calculated' && (
+          <Toggle label="Require a value" checked={draft.required} onChange={(_, v) => update({ required: !!v })} />
+        )}
+
+        {draft.kind === 'Calculated' && (
+          <>
+            <Dropdown
+              key={'sample' + insertKey}
+              label="Start from a sample"
+              placeholder="Pick a sample; it uses your own columns where it can"
+              options={sampleOptions}
+              onChange={(_, o) => o && applySample(String(o.key))}
+            />
+            <TextField
+              label="Formula"
+              required
+              multiline
+              rows={3}
+              value={draft.formula}
+              placeholder="=[Start date]+7"
+              errorMessage={err('formula')}
+              description='Refer to columns as [Column name]. Separate arguments with "," (";" also works and is converted). SharePoint checks the formula when the column is created.'
+              onChange={(e, v = '') => {
+                trackCursor(e as React.SyntheticEvent<HTMLTextAreaElement>)
+                update({ formula: v })
+              }}
+              onSelect={trackCursor}
+              onClick={trackCursor}
+              onKeyUp={trackCursor}
+              styles={{ field: { fontFamily: 'Consolas, Menlo, monospace' } }}
+            />
+            <ComboBox
+              key={insertKey}
+              label="Add a column to the formula"
+              placeholder="Pick a column: [Its name] is added where the cursor is"
+              autoComplete="on"
+              options={usableColumns}
+              onChange={(_, option) => option && insertText(`[${option.text}]`)}
+            />
+            {formulaWarnings.map((w) => (
+              <MessageBar key={w} messageBarType={MessageBarType.warning} isMultiline>
+                {w}
+              </MessageBar>
+            ))}
+            <Link onClick={() => setShowFunctions(!showFunctions)}>
+              {showFunctions ? 'Hide functions' : `Show functions (${FORMULA_FUNCTIONS.length})`}
+            </Link>
+            {showFunctions && (
+              <Stack tokens={{ childrenGap: 6 }}>
+                <SearchBox placeholder="Search functions, e.g. date or round" value={functionFilter} onChange={(_, v) => setFunctionFilter(v || '')} />
+                <Stack
+                  tokens={{ childrenGap: 10 }}
+                  styles={{ root: { maxHeight: 300, overflowY: 'auto', padding: 8, border: '1px solid rgba(128,128,128,0.4)' } }}
+                >
+                  {functions.map((f) => (
+                    <Stack key={f.name} tokens={{ childrenGap: 2 }}>
+                      <Stack horizontal horizontalAlign="space-between" verticalAlign="center">
+                        <Text styles={{ root: { fontFamily: 'Consolas, Menlo, monospace', fontWeight: 600 } }}>{f.syntax}</Text>
+                        <Link onClick={() => insertText(`${f.name}()`, 1)}>Insert</Link>
+                      </Stack>
+                      <Text variant="small">{f.description}</Text>
+                      <Text variant="small" styles={{ root: { fontFamily: 'Consolas, Menlo, monospace', opacity: 0.75 } }}>
+                        {f.example}
+                      </Text>
+                    </Stack>
+                  ))}
+                  {functions.length === 0 && <Text variant="small">No function matches.</Text>}
+                </Stack>
+              </Stack>
+            )}
+            <Dropdown
+              label="The data type returned from this formula is"
+              selectedKey={draft.resultType}
+              options={CALCULATED_RESULTS}
+              onChange={(_, o) => o && update({ resultType: o.key as CalculatedResult })}
+            />
+            {(draft.resultType === 'Number' || draft.resultType === 'Currency') && (
+              <Dropdown
+                label="Decimal places"
+                selectedKey={draft.decimals || 'auto'}
+                options={[{ key: 'auto', text: 'Automatic' }, ...[0, 1, 2, 3, 4, 5].map((n) => ({ key: String(n), text: String(n) }))]}
+                onChange={(_, o) => o && update({ decimals: o.key === 'auto' ? '' : String(o.key) })}
+              />
+            )}
+            {draft.resultType === 'Number' && (
+              <Toggle label="Show as percentage" checked={draft.percentage} onChange={(_, v) => update({ percentage: !!v })} />
+            )}
+            {draft.resultType === 'Currency' && (
+              <Dropdown
+                label="Currency format"
+                selectedKey={draft.currencyLcid}
+                options={CURRENCIES.map((c) => ({ key: c.lcid, text: c.text }))}
+                onChange={(_, o) => o && update({ currencyLcid: Number(o.key) })}
+              />
+            )}
+            {draft.resultType === 'DateTime' && (
+              <ChoiceGroup
+                label="Include time"
+                selectedKey={draft.dateOnly ? 'date' : 'datetime'}
+                options={[
+                  { key: 'date', text: 'Date only' },
+                  { key: 'datetime', text: 'Date and time' },
+                ]}
+                onChange={(_, o) => o && update({ dateOnly: o.key === 'date' })}
+              />
+            )}
+          </>
+        )}
 
         {draft.kind === 'Text' && (
           <TextField

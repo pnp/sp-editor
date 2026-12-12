@@ -1,5 +1,6 @@
 import {
   buildFieldXml,
+  checkFormula,
   contentTypeDraftFrom,
   draftFromSchema,
   internalNameFrom,
@@ -81,7 +82,51 @@ describe('columns', () => {
       site()
     )!
     expect(d).toMatchObject({ kind: 'Choice', displayName: 'Status (copy)', internalName: 'StatusCopy', group: 'Projects', choices: ['Open', 'Done'], choiceFormat: 'RadioButtons', fillIn: true, choiceDefault: 'Open' })
-    expect(draftFromSchema('<Field Type="Calculated" DisplayName="C" />', site())).toBeNull()
+    expect(draftFromSchema('<Field Type="Lookup" DisplayName="C" />', site())).toBeNull()
+  })
+})
+
+describe('calculated columns', () => {
+  const fields = [
+    column('22222222-0000-0000-0000-000000000001', 'StartDate', 'DateTime', '<Field />', 'Start date'),
+    column('22222222-0000-0000-0000-000000000002', 'Cost', 'Currency', '<Field />', 'Cost'),
+    column('22222222-0000-0000-0000-000000000003', 'Notes', 'Note', '<Field />', 'Notes'),
+    column('22222222-0000-0000-0000-000000000004', 'Cost2', 'Number', '<Field />', 'Cost'),
+  ]
+
+  it('resolves references by display or internal name and adds "="', () => {
+    expect(checkFormula('[start date]+7', fields)).toEqual({ formula: '=[Start date]+7', fieldRefs: ['StartDate'], error: undefined, warnings: [] })
+    expect(checkFormula('=TEXT([StartDate],"yyyy")&[Start date]', fields)).toMatchObject({
+      formula: '=TEXT([Start date],"yyyy")&[Start date]',
+      fieldRefs: ['StartDate'],
+    })
+  })
+
+  it('reports unknown, unusable and ambiguous references', () => {
+    expect(checkFormula('=[Nope]', fields).error).toBe('No column called [Nope].')
+    expect(checkFormula('=[Notes]', fields).error).toBe('No column called [Notes].') // Note columns can't be used
+    expect(checkFormula('=[Cost]*2', fields).error).toBe('More than one column is called [Cost].')
+    expect(checkFormula('=[Cost2]*2', fields)).toMatchObject({ formula: '=[Cost]*2', fieldRefs: ['Cost2'] })
+  })
+
+  it('explains [Today] and [Me], warns about [ID], and converts semicolon separators', () => {
+    expect(checkFormula('=[Today]+1', fields).error).toMatch(/can't be used in a calculated column/)
+    expect(checkFormula('=[Me]', fields).error).toMatch(/\[Me\] can't be used/)
+    expect(checkFormula('=[ID]&"x"', fields)).toMatchObject({ error: undefined, warnings: [expect.stringMatching(/\[ID\] is empty/)] })
+    expect(checkFormula('=IF([Cost2]>1,5;"a;b";ROUND([Cost2];2))', fields).formula).toBe('=IF([Cost]>1.5,"a;b",ROUND([Cost],2))')
+    expect(checkFormula('=IF([Cost2]>1,"a","b")', fields).formula).toBe('=IF([Cost]>1,"a","b")')
+  })
+
+  it('builds the field XML with result type, formula and field refs', () => {
+    const d = { ...newColumnDraft(), id: '0f0e0d0c-1111-2222-3333-444455556666', internalName: 'Due', displayName: 'Due', kind: 'Calculated' as const, required: true, formula: '[Start date]+7', resultType: 'DateTime' as const }
+    expect(buildFieldXml(d, fields)).toBe(
+      '<Field ID="{0f0e0d0c-1111-2222-3333-444455556666}" Type="Calculated" Name="Due" StaticName="Due" DisplayName="Due" Group="Custom Columns" Required="FALSE" ResultType="DateTime" ReadOnly="TRUE" Format="DateOnly"><Formula>=[Start date]+7</Formula><FieldRefs><FieldRef Name="StartDate"/></FieldRefs></Field>'
+    )
+  })
+
+  it('copies a calculated column', () => {
+    const d = draftFromSchema('<Field Type="Calculated" DisplayName="Total" ResultType="Currency" LCID="1035"><Formula>=[Cost]*2</Formula></Field>', site())!
+    expect(d).toMatchObject({ kind: 'Calculated', formula: '=[Cost]*2', resultType: 'Currency', currencyLcid: 1035 })
   })
 })
 

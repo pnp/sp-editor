@@ -5,11 +5,26 @@
  */
 import * as csom from './csom'
 import { normalizeGuid, parseXml, serializeXml } from './fieldSchema'
-import type { IContentTypeInfo, ISiteSchema } from './model'
+import type { IContentTypeInfo, ISiteColumn, ISiteSchema } from './model'
+import { normalizeSeparators } from './formulaHelp'
 import { contentTypeXml } from './serialize'
 import type { ISpRequest, ISpResponse, RunRequests } from './transport'
 
-export type ColumnKind = 'Text' | 'Note' | 'Number' | 'Currency' | 'Boolean' | 'DateTime' | 'Choice' | 'MultiChoice' | 'URL' | 'User' | 'UserMulti'
+export type ColumnKind =
+  | 'Text'
+  | 'Note'
+  | 'Number'
+  | 'Currency'
+  | 'Boolean'
+  | 'DateTime'
+  | 'Choice'
+  | 'MultiChoice'
+  | 'URL'
+  | 'User'
+  | 'UserMulti'
+  | 'Calculated'
+
+export type CalculatedResult = 'Text' | 'Number' | 'Currency' | 'DateTime' | 'Boolean'
 
 export const COLUMN_KINDS: { key: ColumnKind; text: string }[] = [
   { key: 'Text', text: 'Single line of text' },
@@ -23,7 +38,73 @@ export const COLUMN_KINDS: { key: ColumnKind; text: string }[] = [
   { key: 'URL', text: 'Hyperlink or picture' },
   { key: 'User', text: 'Person or group' },
   { key: 'UserMulti', text: 'Person or group (multiple)' },
+  { key: 'Calculated', text: 'Calculated (formula)' },
 ]
+
+export const CALCULATED_RESULTS: { key: CalculatedResult; text: string }[] = [
+  { key: 'Text', text: 'Single line of text' },
+  { key: 'Number', text: 'Number' },
+  { key: 'Currency', text: 'Currency' },
+  { key: 'DateTime', text: 'Date and time' },
+  { key: 'Boolean', text: 'Yes/No' },
+]
+
+/** Column types a formula can refer to (as SharePoint allows). */
+const FORMULA_TYPES = new Set(['Text', 'Number', 'Currency', 'DateTime', 'Boolean', 'Choice', 'Calculated', 'Integer'])
+
+/** Site columns a formula can use: visible columns of a supported type. */
+export const formulaColumns = (fields: ISiteColumn[]) =>
+  fields.filter((f) => !f.hidden && FORMULA_TYPES.has(f.type)).sort((a, b) => a.title.localeCompare(b.title))
+
+export interface IFormulaCheck {
+  /** The formula with every reference written as [Display name], starting with "=". */
+  formula: string
+  /** Internal names of the columns it uses, for <FieldRefs>. */
+  fieldRefs: string[]
+  error?: string
+  /** Allowed but unreliable, e.g. [ID]. */
+  warnings: string[]
+}
+
+/** References SharePoint doesn't allow in calculated columns, with why. */
+const NOT_ALLOWED: Record<string, string> = {
+  today:
+    "[Today] can't be used in a calculated column: it's only worked out when an item is saved, so it would go stale. Use a view filter like [Today] instead, or a Power Automate flow.",
+  me: "[Me] can't be used in a calculated column. Use it in a view filter instead.",
+}
+
+/**
+ * Resolves [references] in a formula to site columns by display name, else internal name.
+ * Unknown or ambiguous references are an error; SharePoint checks the rest when creating.
+ */
+export function checkFormula(formula: string, fields: ISiteColumn[]): IFormulaCheck {
+  const columns = formulaColumns(fields)
+  const fieldRefs: string[] = []
+  const problems: string[] = []
+  const warnings: string[] = []
+  let text = normalizeSeparators(formula.trim())
+  if (text && !text.startsWith('=')) text = '=' + text
+  const result = text.replace(/\[([^\]]+)\]/g, (whole, name: string) => {
+    const lower = name.trim().toLowerCase()
+    let matches = columns.filter((c) => c.title.toLowerCase() === lower)
+    if (matches.length === 0) matches = columns.filter((c) => c.internalName.toLowerCase() === lower)
+    if (matches.length === 0 && lower === 'id') {
+      warnings.push('[ID] is empty when an item is first saved, so the formula only gets the right value after the item is edited again.')
+      return whole
+    }
+    if (matches.length === 0) {
+      problems.push(NOT_ALLOWED[lower] ?? `No column called [${name}].`)
+      return whole
+    }
+    if (matches.length > 1) {
+      problems.push(`More than one column is called [${name}].`)
+      return whole
+    }
+    if (!fieldRefs.includes(matches[0].internalName)) fieldRefs.push(matches[0].internalName)
+    return `[${matches[0].title}]`
+  })
+  return { formula: result, fieldRefs, error: problems[0], warnings }
+}
 
 export const CURRENCIES: { lcid: number; text: string }[] = [
   { lcid: 1033, text: '$ (United States)' },
@@ -69,6 +150,9 @@ export interface IColumnDraft {
   urlFormat: 'Hyperlink' | 'Image'
   /** User and UserMulti */
   allowGroups: boolean
+  /** Calculated; number, currency and date options above apply to the result. */
+  formula: string
+  resultType: CalculatedResult
 }
 
 export const newGuid = () => crypto.randomUUID().toLowerCase()
@@ -99,6 +183,8 @@ export function newColumnDraft(): IColumnDraft {
     choiceDefault: '',
     urlFormat: 'Hyperlink',
     allowGroups: false,
+    formula: '',
+    resultType: 'Text',
   }
 }
 
@@ -113,8 +199,8 @@ export function internalNameFrom(displayName: string): string {
 
 const isNumber = (v: string) => v.trim() !== '' && !isNaN(Number(v))
 
-/** Field SchemaXml for a draft. */
-export function buildFieldXml(d: IColumnDraft): string {
+/** Field SchemaXml for a draft. A calculated column needs the site columns to resolve its formula. */
+export function buildFieldXml(d: IColumnDraft, fields: ISiteColumn[] = []): string {
   const doc = document.implementation.createDocument(null, 'Field', null)
   const field = doc.documentElement
   const set = (name: string, value: string | number | boolean) =>
@@ -133,9 +219,38 @@ export function buildFieldXml(d: IColumnDraft): string {
   set('DisplayName', d.displayName)
   set('Group', d.group)
   if (d.description) set('Description', d.description)
-  set('Required', d.required)
+  set('Required', d.kind !== 'Calculated' && d.required)
+
+  const numberOptions = (kind: 'Number' | 'Currency') => {
+    if (isNumber(d.min)) set('Min', d.min.trim())
+    if (isNumber(d.max)) set('Max', d.max.trim())
+    if (isNumber(d.decimals)) set('Decimals', d.decimals.trim())
+    if (kind === 'Number' && d.percentage) set('Percentage', true)
+    if (kind === 'Currency') set('LCID', d.currencyLcid)
+  }
 
   switch (d.kind) {
+    case 'Calculated': {
+      const check = checkFormula(d.formula, fields)
+      set('ResultType', d.resultType)
+      set('ReadOnly', true)
+      if (d.resultType === 'Number' || d.resultType === 'Currency') {
+        if (isNumber(d.decimals)) set('Decimals', d.decimals.trim())
+        if (d.resultType === 'Number' && d.percentage) set('Percentage', true)
+        if (d.resultType === 'Currency') set('LCID', d.currencyLcid)
+      }
+      if (d.resultType === 'DateTime') set('Format', d.dateOnly ? 'DateOnly' : 'DateTime')
+      child('Formula', check.formula)
+      if (check.fieldRefs.length) {
+        const refs = child('FieldRefs')
+        for (const name of check.fieldRefs) {
+          const ref = doc.createElement('FieldRef')
+          ref.setAttribute('Name', name)
+          refs.appendChild(ref)
+        }
+      }
+      break
+    }
     case 'Text':
       set('MaxLength', d.maxLength)
       break
@@ -146,11 +261,7 @@ export function buildFieldXml(d: IColumnDraft): string {
       break
     case 'Number':
     case 'Currency':
-      if (isNumber(d.min)) set('Min', d.min.trim())
-      if (isNumber(d.max)) set('Max', d.max.trim())
-      if (isNumber(d.decimals)) set('Decimals', d.decimals.trim())
-      if (d.kind === 'Number' && d.percentage) set('Percentage', true)
-      if (d.kind === 'Currency') set('LCID', d.currencyLcid)
+      numberOptions(d.kind)
       break
     case 'Boolean':
       child('Default', d.booleanDefault ? '1' : '0')
@@ -215,6 +326,14 @@ export function validateColumn(d: IColumnDraft, schema: ISiteSchema): DraftError
     if (isNumber(d.min) && isNumber(d.max) && Number(d.min) > Number(d.max)) e.max = 'Must be at least the minimum.'
     if (d.decimals.trim() && !/^[0-5]$/.test(d.decimals.trim())) e.decimals = 'From 0 to 5.'
   }
+  if (d.kind === 'Calculated') {
+    if (!d.formula.trim()) e.formula = 'Enter a formula, e.g. =[Start date]+7'
+    else {
+      const check = checkFormula(d.formula, schema.fields)
+      if (check.error) e.formula = check.error
+    }
+    if (d.decimals.trim() && !/^[0-5]$/.test(d.decimals.trim())) e.decimals = 'From 0 to 5.'
+  }
   if (d.kind === 'Choice' || d.kind === 'MultiChoice') {
     if (d.choices.length === 0) e.choices = 'Enter at least one choice.'
     else if (new Set(d.choices).size !== d.choices.length) e.choices = 'Each choice can appear only once.'
@@ -265,6 +384,13 @@ export function draftFromSchema(schemaXml: string, schema: ISiteSchema): IColumn
   }
   if (kind === 'URL') d.urlFormat = attr('Format') === 'Image' ? 'Image' : 'Hyperlink'
   d.allowGroups = attr('UserSelectionMode') === 'PeopleAndGroups' || attr('UserSelectionMode') === '1'
+  if (kind === 'Calculated') {
+    d.formula = Array.from(f.children).find((c) => c.tagName === 'Formula')?.textContent ?? ''
+    const result = attr('ResultType') as CalculatedResult
+    d.resultType = CALCULATED_RESULTS.some((r) => r.key === result) ? result : 'Text'
+    d.dateOnly = attr('Format') !== 'DateTime'
+    d.required = false
+  }
   return d
 }
 
@@ -400,13 +526,17 @@ async function must(run: RunRequests, requests: ISpRequest[]): Promise<ISpRespon
 }
 
 /** Creates the column and checks that SharePoint kept the ID and internal name. */
-export async function createColumn(run: RunRequests, d: IColumnDraft): Promise<{ id: string; internalName: string }> {
+export async function createColumn(
+  run: RunRequests,
+  d: IColumnDraft,
+  fields: ISiteColumn[] = []
+): Promise<{ id: string; internalName: string }> {
   const id = normalizeGuid(d.id)
   await must(run, [
     {
       method: 'POST',
       url: '_api/web/fields/CreateFieldAsXml',
-      body: JSON.stringify({ parameters: { SchemaXml: buildFieldXml(d), Options: 8 } }),
+      body: JSON.stringify({ parameters: { SchemaXml: buildFieldXml(d, fields), Options: 8 } }),
       label: 'Create column',
     },
   ])
