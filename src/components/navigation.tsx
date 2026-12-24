@@ -97,6 +97,7 @@ export const FabricNav = () => {
       },
       { ...createFeatureLink('queryBuilder'), disabled: false },
       { ...createFeatureLink('siteprovisioning'), disabled: false },
+      { ...createFeatureLink('contenttypes'), disabled: false },
       { ...createFeatureLink('themedesigner'), disabled: false },
       { ...createFeatureLink('pagewebparts'), disabled: false },
      /* { name: 'Page editor', url: '/pageeditor', key: 'pageeditorKey', disabled: false },
