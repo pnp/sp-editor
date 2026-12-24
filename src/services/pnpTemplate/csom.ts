@@ -89,11 +89,11 @@ export function reorderFieldLinks(siteId: string, webId: string, ctId: string, i
   )
 }
 
-/** Sets a site column's SchemaXml and pushes the change to the lists using it. */
-export function updateFieldSchemaAndPush(siteId: string, webId: string, fieldId: string, schemaXml: string): string {
+/** Sets a site column's SchemaXml; with push, the change also goes to the lists using it. */
+export function updateFieldSchemaAndPush(siteId: string, webId: string, fieldId: string, schemaXml: string, push = true): string {
   return request(
     `<SetProperty Id="10" ObjectPathId="1" Name="SchemaXml"><Parameter Type="String">${xmlEscape(schemaXml)}</Parameter></SetProperty>` +
-      `<Method Name="UpdateAndPushChanges" Id="11" ObjectPathId="1"><Parameters><Parameter Type="Boolean">true</Parameter></Parameters></Method>`,
+      `<Method Name="UpdateAndPushChanges" Id="11" ObjectPathId="1"><Parameters><Parameter Type="Boolean">${push}</Parameter></Parameters></Method>`,
     `<Identity Id="1" Name="${fieldIdentity(siteId, webId, fieldId)}" />`
   )
 }
@@ -159,4 +159,37 @@ export function addFieldToList(siteId: string, webId: string, listId: string, fi
       `<Property Id="3" ParentId="2" Name="Fields" />` +
       `<Method Id="4" ParentId="3" Name="Add"><Parameters><Parameter ObjectPathId="1" /></Parameters></Method>`
   )
+}
+
+/** Sets a content type's Name, Description and Group, then ct.Update(updateChildren). */
+export function setContentTypeProperties(
+  siteId: string,
+  webId: string,
+  ctId: string,
+  props: { name: string; description: string; group: string },
+  updateChildren = false
+): string {
+  const set = (id: number, name: string, value: string) =>
+    `<SetProperty Id="${id}" ObjectPathId="1" Name="${name}"><Parameter Type="String">${xmlEscape(value)}</Parameter></SetProperty>`
+  return request(
+    set(10, 'Name', props.name) +
+      set(11, 'Description', props.description) +
+      set(12, 'Group', props.group) +
+      `<Method Name="Update" Id="13" ObjectPathId="1"><Parameters><Parameter Type="Boolean">${updateChildren}</Parameter></Parameters></Method>`,
+    `<Identity Id="1" Name="${contentTypeIdentity(siteId, webId, ctId)}" />`
+  )
+}
+
+/** Removes columns from a content type (FieldLinks.GetById(id).DeleteObject()), then ct.Update(updateChildren). */
+export function removeFieldLinks(siteId: string, webId: string, ctId: string, fieldIds: string[], updateChildren = false): string {
+  let actions = ''
+  let paths = `<Identity Id="1" Name="${contentTypeIdentity(siteId, webId, ctId)}" /><Property Id="2" ParentId="1" Name="FieldLinks" />`
+  let id = 10
+  for (const fieldId of fieldIds) {
+    const linkPathId = id++
+    paths += `<Method Id="${linkPathId}" ParentId="2" Name="GetById"><Parameters><Parameter Type="Guid">{${fieldId}}</Parameter></Parameters></Method>`
+    actions += `<Method Name="DeleteObject" Id="${id++}" ObjectPathId="${linkPathId}" />`
+  }
+  actions += `<Method Name="Update" Id="${id++}" ObjectPathId="1"><Parameters><Parameter Type="Boolean">${updateChildren}</Parameter></Parameters></Method>`
+  return request(actions, paths)
 }

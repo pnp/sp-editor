@@ -498,10 +498,15 @@ export function buildNoteXml(d: IColumnDraft): string {
 
 export type DraftErrors = Partial<Record<keyof IColumnDraft, string>>
 
-export function validateColumn(d: IColumnDraft, schema: ISiteSchema): DraftErrors {
+/** With editing, the column already exists: its internal name, ID, note column and lookup list are locked and not checked. */
+export function validateColumn(d: IColumnDraft, schema: ISiteSchema, editing = false): DraftErrors {
   const e: DraftErrors = {}
   if (!d.displayName.trim()) e.displayName = 'Enter a display name.'
   else if (d.displayName.length > 255) e.displayName = 'At most 255 characters.'
+  if (editing) {
+    validateOptions(d, schema, e, true)
+    return e
+  }
 
   if (!d.internalName) e.internalName = 'Enter an internal name.'
   else if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(d.internalName))
@@ -514,6 +519,11 @@ export function validateColumn(d: IColumnDraft, schema: ISiteSchema): DraftError
   if (!id || id.length !== d.id.replace(/[{}]/g, '').trim().length) e.id = 'Enter a GUID, e.g. 3f2b…-…'
   else if (schema.fields.some((f) => f.id === id)) e.id = 'A column with this ID already exists.'
 
+  validateOptions(d, schema, e, false)
+  return e
+}
+
+function validateOptions(d: IColumnDraft, schema: ISiteSchema, e: DraftErrors, editing: boolean) {
   if (!d.group.trim()) e.group = 'Enter a group.'
 
   if (d.kind === 'Text' && !(d.maxLength >= 1 && d.maxLength <= 255)) e.maxLength = 'Between 1 and 255.'
@@ -524,7 +534,7 @@ export function validateColumn(d: IColumnDraft, schema: ISiteSchema): DraftError
     if (isNumber(d.min) && isNumber(d.max) && Number(d.min) > Number(d.max)) e.max = 'Must be at least the minimum.'
     if (d.decimals.trim() && !/^[0-5]$/.test(d.decimals.trim())) e.decimals = 'From 0 to 5.'
   }
-  if (isTaxonomyKind(d.kind)) {
+  if (isTaxonomyKind(d.kind) && !editing) {
     if (!normalizeGuid(d.termSetId)) e.termSetId = 'Pick a term set.'
     const noteId = normalizeGuid(d.noteId)
     if (!noteId) e.noteId = 'Enter a GUID.'
@@ -535,7 +545,7 @@ export function validateColumn(d: IColumnDraft, schema: ISiteSchema): DraftError
   if (d.kind === 'Lookup' || d.kind === 'LookupMulti') {
     const listId = normalizeGuid(d.lookupListId)
     if (!listId) e.lookupListId = 'Pick the list to get information from.'
-    else if (!schema.lists.some((l) => l.id === listId)) e.lookupListId = "That list isn't on this site."
+    else if (!editing && !schema.lists.some((l) => l.id === listId)) e.lookupListId = "That list isn't on this site."
     if (!d.lookupShowField) e.lookupShowField = 'Pick the column to show.'
   }
   if (d.kind === 'Calculated') {
@@ -551,11 +561,13 @@ export function validateColumn(d: IColumnDraft, schema: ISiteSchema): DraftError
     else if (new Set(d.choices).size !== d.choices.length) e.choices = 'Each choice can appear only once.'
     else if (d.choices.some((c) => c.length > 255)) e.choices = 'A choice can have at most 255 characters.'
   }
-  return e
 }
 
-/** A draft prefilled from an existing column, with a new ID and name. Null for types this form doesn't support. */
-export function draftFromSchema(schemaXml: string, schema: ISiteSchema): IColumnDraft | null {
+/**
+ * A draft prefilled from an existing column: for "copy" with a new ID and name, for "edit" as it is.
+ * Null for types this form doesn't support.
+ */
+export function draftFromSchema(schemaXml: string, schema: ISiteSchema, mode: 'copy' | 'edit' = 'copy'): IColumnDraft | null {
   let f: Element
   try {
     f = parseXml(schemaXml)
@@ -572,9 +584,16 @@ export function draftFromSchema(schemaXml: string, schema: ISiteSchema): IColumn
 
   const d = newColumnDraft()
   d.kind = kind
-  d.displayName = `${attr('DisplayName')} (copy)`
-  d.internalName = uniqueInternalName(internalNameFrom(d.displayName), schema)
-  d.group = attr('Group') || d.group
+  if (mode === 'edit') {
+    d.id = normalizeGuid(attr('ID'))
+    d.displayName = attr('DisplayName')
+    d.internalName = attr('Name') || attr('StaticName')
+    d.group = attr('Group')
+  } else {
+    d.displayName = `${attr('DisplayName')} (copy)`
+    d.internalName = uniqueInternalName(internalNameFrom(d.displayName), schema)
+    d.group = attr('Group') || d.group
+  }
   d.description = attr('Description')
   d.required = isTrue('Required')
   const defaultText = Array.from(f.children).find((c) => c.tagName === 'Default')?.textContent ?? ''
@@ -605,6 +624,7 @@ export function draftFromSchema(schemaXml: string, schema: ISiteSchema): IColumn
     d.termSetId = normalizeGuid(property('TermSetId'))
     d.allowFillIn = property('Open').toLowerCase() === 'true'
     d.showPath = property('IsPathRendered').toLowerCase() === 'true'
+    if (mode === 'edit') d.noteId = normalizeGuid(property('TextField'))
   }
   if (kind === 'Lookup' || kind === 'LookupMulti') {
     d.lookupListId = normalizeGuid(attr('List'))
@@ -628,6 +648,96 @@ export function uniqueInternalName(base: string, schema: ISiteSchema): string {
     const name = `${root.slice(0, 32 - String(i).length)}${i}`
     if (!used.has(name.toLowerCase())) return name
   }
+}
+
+// ---------------------------------------------------------------- editing a column
+
+export interface IColumnChange {
+  /** Attribute or element name, e.g. DisplayName or CHOICES. */
+  name: string
+  before: string
+  after: string
+}
+
+/** Never changed by an edit: identity, type and what ties the column to its list or term store. */
+const LOCKED_ATTRIBUTES = new Set(['ID', 'Type', 'Name', 'StaticName', 'List', 'WebId', 'Mult', 'Sortable', 'ReadOnly', 'ShowField'])
+const EDITABLE_CHILDREN = ['Default', 'CHOICES', 'Formula', 'FieldRefs']
+const TAXONOMY_PROPERTIES = ['Open', 'CreateValuesInEditForm', 'IsPathRendered']
+
+const directChildren = (el: Element, name: string) => Array.from(el.children).filter((c) => c.tagName === name)
+const describeElements = (els: Element[]) =>
+  els
+    .map((el) =>
+      el.tagName === 'CHOICES'
+        ? Array.from(el.getElementsByTagName('CHOICE')).map((c) => c.textContent).join(', ')
+        : el.tagName === 'FieldRefs'
+          ? Array.from(el.getElementsByTagName('FieldRef')).map((r) => r.getAttribute('Name')).join(', ')
+          : el.textContent ?? ''
+    )
+    .join(' ')
+const taxonomyValue = (field: Element, name: string) =>
+  Array.from(field.getElementsByTagName('Property'))
+    .find((p) => p.getElementsByTagName('Name')[0]?.textContent === name)
+    ?.getElementsByTagName('Value')[0]
+
+/**
+ * The column's SchemaXml with the edits applied. Only what the form changed is written; every other
+ * attribute and element (SourceID, Version, Indexed, CustomFormatter, …) stays as SharePoint has it.
+ * To find the changes, the form's XML for the column as it was is compared with the form's XML for the draft.
+ */
+export function editColumnXml(originalXml: string, d: IColumnDraft, schema: ISiteSchema): { schemaXml: string; changes: IColumnChange[] } {
+  const start = draftFromSchema(originalXml, schema, 'edit')
+  if (!start) throw new Error("This column's type can't be edited here.")
+  const target = parseXml(originalXml)
+  const before = parseXml(buildFieldXml(start, schema.fields, schema.webId))
+  const after = parseXml(buildFieldXml({ ...d, kind: start.kind }, schema.fields, schema.webId))
+  const isLookup = start.kind === 'Lookup' || start.kind === 'LookupMulti'
+  // ShowField is locked except for the column a lookup shows.
+  const locked = (name: string) => LOCKED_ATTRIBUTES.has(name) && !(name === 'ShowField' && isLookup)
+  const changes: IColumnChange[] = []
+
+  Array.from(new Set([...before.getAttributeNames(), ...after.getAttributeNames()])).forEach((name) => {
+    if (locked(name)) return
+    const now = after.getAttribute(name)
+    if (before.getAttribute(name) === now) return
+    changes.push({ name, before: target.getAttribute(name) ?? '', after: now ?? '' })
+    if (now === null) target.removeAttribute(name)
+    else target.setAttribute(name, now)
+  })
+
+  for (const name of EDITABLE_CHILDREN) {
+    const now = directChildren(after, name)
+    if (directChildren(before, name).map(serializeXml).join('') === now.map(serializeXml).join('')) continue
+    const old = directChildren(target, name)
+    changes.push({ name, before: describeElements(old), after: describeElements(now) })
+    const anchor = old.length ? old[old.length - 1].nextSibling : null
+    old.forEach((el) => target.removeChild(el))
+    now.forEach((el) => target.insertBefore(target.ownerDocument.importNode(el, true), anchor))
+  }
+
+  if (isTaxonomyKind(start.kind)) {
+    for (const name of TAXONOMY_PROPERTIES) {
+      const now = taxonomyValue(after, name)?.textContent?.trim()
+      const value = taxonomyValue(target, name)
+      if (taxonomyValue(before, name)?.textContent?.trim() === now || now === undefined || !value) continue
+      changes.push({ name, before: value.textContent?.trim() ?? '', after: now })
+      value.textContent = now
+    }
+  }
+  return { schemaXml: serializeXml(target), changes }
+}
+
+/** Saves an edited column; with push, lists and libraries using it get the change too. */
+export async function updateColumn(run: RunRequests, schema: ISiteSchema, fieldId: string, schemaXml: string, push: boolean): Promise<void> {
+  await must(run, [
+    {
+      method: 'POST',
+      url: '_vti_bin/client.svc/ProcessQuery',
+      csom: true,
+      body: csom.updateFieldSchemaAndPush(schema.siteId, schema.webId, normalizeGuid(fieldId), schemaXml, push),
+      label: 'Save column',
+    },
+  ])
 }
 
 // ---------------------------------------------------------------- content types
@@ -717,14 +827,19 @@ export function contentTypePreviewXml(d: IContentTypeDraft, schema: ISiteSchema)
 
 export type ContentTypeErrors = Partial<Record<'id' | 'name' | 'group' | 'parentId', string>>
 
-export function validateContentType(d: IContentTypeDraft, schema: ISiteSchema): ContentTypeErrors {
+/** With editingId, the content type exists: its ID and parent are locked and not checked. */
+export function validateContentType(d: IContentTypeDraft, schema: ISiteSchema, editingId?: string): ContentTypeErrors {
   const e: ContentTypeErrors = {}
   const name = d.name.trim()
   if (!name) e.name = 'Enter a name.'
   else if (name.length > 128) e.name = 'At most 128 characters.'
   else if (/[\\/:*?"#%<>{}|~&]/.test(name)) e.name = 'These characters are not allowed: \\ / : * ? " # % < > { } | ~ &'
-  else if (schema.contentTypes.some((c) => c.name.toLowerCase() === name.toLowerCase()))
+  else if (schema.contentTypes.some((c) => c.id !== editingId && c.name.toLowerCase() === name.toLowerCase()))
     e.name = 'A content type with this name already exists.'
+  if (editingId) {
+    if (!d.group.trim()) e.group = 'Enter a group.'
+    return e
+  }
 
   if (!schema.contentTypes.some((c) => c.id.toUpperCase() === d.parentId.toUpperCase())) e.parentId = 'Pick a parent content type.'
 
@@ -854,4 +969,123 @@ export async function createContentType(run: RunRequests, schema: ISiteSchema, d
     }
   }
   return { id }
+}
+
+// ---------------------------------------------------------------- editing a content type
+
+/** SharePoint's own ContentType link is on every content type; the edit form leaves it alone. */
+const isSystemLink = (name: string) => name === 'ContentType'
+
+/** A draft of an existing content type, with all its columns (inherited ones too), for editing. */
+export function contentTypeEditDraft(ct: IContentTypeInfo, schema: ISiteSchema): IContentTypeDraft {
+  const fieldsById = new Map(schema.fields.map((f) => [f.id, f]))
+  return {
+    id: ct.id,
+    name: ct.name,
+    description: ct.description,
+    group: ct.group,
+    parentId: findParent(ct.id, schema.contentTypes)?.id ?? '',
+    columns: ct.fieldLinks
+      .filter((l) => !isSystemLink(l.name))
+      .map((l) => ({ id: l.id, internalName: l.name, title: fieldsById.get(l.id)?.title ?? l.name, required: l.required, hidden: l.hidden })),
+  }
+}
+
+export interface IContentTypeEdit {
+  /** For people, e.g. 'Name: "A" → "B"' or 'Add column Budget'. */
+  changes: string[]
+  /** Set when the name, description or group changed. */
+  properties?: { name: string; description: string; group: string }
+  removed: string[]
+  added: string[]
+  /** Required and Hidden for links that changed, and for added links that have either. */
+  flags: { id: string; required: boolean; hidden: boolean }[]
+  /** Internal names in the new order, when the order changed. */
+  order?: string[]
+}
+
+/** What saving the draft changes on the content type. */
+export function contentTypeEdit(ct: IContentTypeInfo, d: IContentTypeDraft): IContentTypeEdit {
+  const changes: string[] = []
+  const name = d.name.trim()
+  const group = d.group.trim()
+  const quote = (v: string) => (v ? `"${v}"` : '(none)')
+  if (name !== ct.name) changes.push(`Name: ${quote(ct.name)} → ${quote(name)}`)
+  if (d.description !== ct.description) changes.push(`Description: ${quote(ct.description)} → ${quote(d.description)}`)
+  if (group !== ct.group) changes.push(`Group: ${quote(ct.group)} → ${quote(group)}`)
+  const properties = changes.length ? { name, description: d.description, group } : undefined
+
+  const current = ct.fieldLinks.filter((l) => !isSystemLink(l.name))
+  const currentById = new Map(current.map((l) => [l.id, l]))
+  const draftIds = new Set(d.columns.map((c) => c.id))
+  const removed = current.filter((l) => !draftIds.has(l.id))
+  const added = d.columns.filter((c) => !currentById.has(c.id))
+  removed.forEach((l) => changes.push(`Remove column ${l.name}`))
+  added.forEach((c) => changes.push(`Add column ${c.title}${c.required ? ' (required)' : ''}${c.hidden ? ' (hidden)' : ''}`))
+
+  const flags: IContentTypeEdit['flags'] = []
+  for (const c of d.columns) {
+    const link = currentById.get(c.id)
+    if (!link) {
+      if (c.required || c.hidden) flags.push({ id: c.id, required: c.required, hidden: c.hidden })
+      continue
+    }
+    if (link.required === c.required && link.hidden === c.hidden) continue
+    flags.push({ id: c.id, required: c.required, hidden: c.hidden })
+    if (link.required !== c.required) changes.push(`${c.title}: ${c.required ? 'required' : 'optional'}`)
+    if (link.hidden !== c.hidden) changes.push(`${c.title}: ${c.hidden ? 'hidden' : 'shown'}`)
+  }
+
+  // Added columns go last; a reorder is needed when the draft's order differs from that.
+  const expected = [...current.filter((l) => draftIds.has(l.id)).map((l) => l.id), ...added.map((c) => c.id)]
+  const reordered = expected.join() !== d.columns.map((c) => c.id).join()
+  if (reordered) changes.push('New column order')
+  const system = ct.fieldLinks.filter((l) => isSystemLink(l.name)).map((l) => l.name)
+  return {
+    changes,
+    properties,
+    removed: removed.map((l) => l.id),
+    added: added.map((c) => c.id),
+    flags,
+    order: reordered ? [...system, ...d.columns.map((c) => c.internalName)] : undefined,
+  }
+}
+
+/** The content type after saving, as a PnP template <pnp:ContentType>. */
+export function contentTypeEditPreviewXml(ct: IContentTypeInfo, d: IContentTypeDraft): string {
+  return contentTypeXml({
+    ...ct,
+    name: d.name.trim(),
+    description: d.description,
+    group: d.group.trim(),
+    fieldLinks: [
+      ...ct.fieldLinks.filter((l) => isSystemLink(l.name)),
+      ...d.columns.map((c) => ({ id: c.id, name: c.internalName, required: c.required, hidden: c.hidden })),
+    ],
+  })
+}
+
+/**
+ * Saves the edit in steps: properties, removed columns, added columns, Required/Hidden, order.
+ * With push, lists and child content types get the changes too. If a step fails, the error says
+ * which steps were already saved.
+ */
+export async function updateContentType(run: RunRequests, schema: ISiteSchema, ct: IContentTypeInfo, edit: IContentTypeEdit, push: boolean) {
+  const { siteId, webId } = schema
+  const steps: { label: string; body: string }[] = []
+  if (edit.properties) steps.push({ label: 'the name, description and group', body: csom.setContentTypeProperties(siteId, webId, ct.id, edit.properties, push) })
+  if (edit.removed.length) steps.push({ label: 'removing columns', body: csom.removeFieldLinks(siteId, webId, ct.id, edit.removed, push) })
+  if (edit.added.length) steps.push({ label: 'adding columns', body: csom.addFieldLinks(siteId, webId, ct.id, edit.added, push) })
+  if (edit.flags.length) steps.push({ label: 'required and hidden columns', body: csom.setFieldLinkProperties(siteId, webId, ct.id, edit.flags, push) })
+  if (edit.order) steps.push({ label: 'the column order', body: csom.reorderFieldLinks(siteId, webId, ct.id, edit.order) })
+  const done: string[] = []
+  for (const step of steps) {
+    try {
+      await must(run, [{ method: 'POST', url: '_vti_bin/client.svc/ProcessQuery', csom: true, body: step.body, label: `Save ${step.label}` }])
+    } catch (e: any) {
+      const message = e?.message || String(e)
+      throw new Error(done.length ? `Saved ${done.join(', ')}, but ${step.label} failed: ${message}` : message)
+    }
+    done.push(step.label)
+  }
 }

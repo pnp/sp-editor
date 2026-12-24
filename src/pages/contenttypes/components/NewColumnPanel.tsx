@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Checkbox,
   ChoiceGroup,
   ComboBox,
   DefaultButton,
@@ -44,7 +45,9 @@ import {
   ColumnKind,
   createColumn,
   CURRENCIES,
+  editColumnXml,
   IColumnDraft,
+  updateColumn,
   internalNameFrom,
   newColumnDraft,
   newGuid,
@@ -52,7 +55,7 @@ import {
 } from '../../../services/pnpTemplate/create'
 import { prettyXml } from '../../../services/pnpTemplate/fieldSchema'
 import { fillSample, FORMULA_FUNCTIONS, FORMULA_SAMPLES } from '../../../services/pnpTemplate/formulaHelp'
-import type { ISiteSchema } from '../../../services/pnpTemplate/model'
+import type { ISiteColumn, ISiteSchema } from '../../../services/pnpTemplate/model'
 import type { RunRequests } from '../../../services/pnpTemplate/transport'
 import XmlPreview from './XmlPreview'
 import SubsiteWarning from './SubsiteWarning'
@@ -64,10 +67,16 @@ interface INewColumnPanelProps {
   schema: ISiteSchema
   /** Prefilled draft, e.g. from "Copy as new". */
   initial?: IColumnDraft | null
+  /** The column being edited; initial is then its draft. */
+  editing?: ISiteColumn | null
   onCreated: (internalName: string, displayName: string, id: string) => void
+  onSaved?: (internalName: string, displayName: string) => void
+  /** Editing: open the New form prefilled from this column. */
+  onCopy?: (column: ISiteColumn) => void
 }
 
-const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: INewColumnPanelProps) => {
+const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, editing, onCreated, onSaved, onCopy }: INewColumnPanelProps) => {
+  const isEdit = !!editing
   const [draft, setDraft] = useState<IColumnDraft>(newColumnDraft)
   const [nameTouched, setNameTouched] = useState(false)
   const [choicesText, setChoicesText] = useState('')
@@ -82,6 +91,8 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
   /** Columns of the picked lookup list; null while loading or before a list is picked. */
   const [lookupTargets, setLookupTargets] = useState<ILookupTarget[] | null>(null)
   const [lookupError, setLookupError] = useState('')
+  /** Editing: also update the lists and libraries that use the column. */
+  const [push, setPush] = useState(true)
 
   useEffect(() => {
     if (!isOpen) return
@@ -90,10 +101,11 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
     setChoicesText(start.choices.join('\n'))
     setNameTouched(!!initial)
     setError('')
+    setPush(true)
   }, [isOpen, initial])
 
   const update = (changes: Partial<IColumnDraft>) => setDraft((d) => ({ ...d, ...changes }))
-  const errors = useMemo(() => validateColumn(draft, schema), [draft, schema])
+  const errors = useMemo(() => validateColumn(draft, schema, isEdit), [draft, schema, isEdit])
   const hasErrors = Object.keys(errors).length > 0
   // Show a field's error once it has a value; empty required fields just keep Create disabled.
   const err = (key: keyof IColumnDraft) => {
@@ -131,14 +143,25 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
     return options
   }, [termSets])
 
+  /** Editing: the column's XML with the changes applied, or why that failed. */
+  const edited = useMemo(() => {
+    if (!editing) return null
+    try {
+      return { ...editColumnXml(editing.schemaXml, draft, schema), error: '' }
+    } catch (e: any) {
+      return { schemaXml: '', changes: [], error: e?.message || String(e) }
+    }
+  }, [editing, draft, schema])
+
   const xml = useMemo(() => {
+    if (edited) return edited.schemaXml ? prettyXml(edited.schemaXml) : ''
     try {
       const field = prettyXml(buildFieldXml(draft, schema.fields, schema.webId, taxonomy ?? undefined))
       return isTaxonomyKind(draft.kind) ? `<!-- Hidden note column, created first -->\n${prettyXml(buildNoteXml(draft))}\n\n${field}` : field
     } catch {
       return ''
     }
-  }, [draft, schema, taxonomy])
+  }, [draft, schema, taxonomy, edited])
 
   const groups = useMemo(
     () => Array.from(new Set(schema.fields.map((f) => f.group).filter(Boolean))).sort().map((g) => ({ key: g, text: g })),
@@ -158,6 +181,22 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
       setBusy(false)
     }
   }
+
+  const save = async () => {
+    if (!editing || !edited?.schemaXml) return
+    setConfirming(false)
+    setBusy(true)
+    setError('')
+    try {
+      await updateColumn(run, schema, editing.id, edited.schemaXml, push)
+      onSaved?.(editing.internalName, draft.displayName)
+    } catch (e: any) {
+      setError(e?.message || String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const changeCount = edited?.changes.length ?? 0
 
   const usableColumns = useMemo(() => formulaColumns(schema.fields).map((f) => ({ key: f.id, text: f.title, title: f.internalName })), [schema])
   const trackCursor = (e: React.SyntheticEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -231,17 +270,34 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
       isOpen={isOpen}
       onDismiss={() => !busy && onDismiss()}
       type={PanelType.medium}
-      headerText={initial ? 'Copy column' : 'New column'}
+      headerText={editing ? `${editing.title} (${editing.internalName})` : initial ? 'Copy column' : 'New column'}
       isFooterAtBottom
       onRenderFooterContent={() => (
         <Stack horizontal tokens={{ childrenGap: 8 }} verticalAlign="center">
-          <PrimaryButton
-            text="Create"
-            disabled={busy || hasErrors || (isTaxonomy && !taxonomy)}
-            onClick={() => setConfirming(true)}
-          />
-          <DefaultButton text="Cancel" disabled={busy} onClick={onDismiss} />
-          {busy && <Spinner size={SpinnerSize.small} label="Creating…" labelPosition="right" />}
+          {isEdit ? (
+            <PrimaryButton
+              text={changeCount ? `Save (${changeCount} ${changeCount === 1 ? 'change' : 'changes'})` : 'Save'}
+              disabled={busy || hasErrors || !changeCount || !edited?.schemaXml}
+              onClick={() => setConfirming(true)}
+            />
+          ) : (
+            <PrimaryButton
+              text="Create"
+              disabled={busy || hasErrors || (isTaxonomy && !taxonomy)}
+              onClick={() => setConfirming(true)}
+            />
+          )}
+          <DefaultButton text={isEdit && !changeCount ? 'Close' : 'Cancel'} disabled={busy} onClick={onDismiss} />
+          {editing && onCopy && (
+            <DefaultButton
+              iconProps={{ iconName: 'Copy' }}
+              text="Copy as new"
+              title="Open the New form prefilled from this column, with a new ID"
+              disabled={busy}
+              onClick={() => onCopy(editing)}
+            />
+          )}
+          {busy && <Spinner size={SpinnerSize.small} label={isEdit ? 'Saving…' : 'Creating…'} labelPosition="right" />}
         </Stack>
       )}
     >
@@ -258,10 +314,11 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
         />
         <TextField
           label="Internal name"
-          required
+          required={!isEdit}
+          disabled={isEdit}
           value={draft.internalName}
           errorMessage={err('internalName')}
-          description="Used in code, formulas and URLs. It can't be changed after the column is created."
+          description={isEdit ? "Can't be changed." : "Used in code, formulas and URLs. It can't be changed after the column is created."}
           onChange={(_, v = '') => {
             setNameTouched(true)
             update({ internalName: v })
@@ -270,16 +327,18 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
         <Stack horizontal verticalAlign="end" tokens={{ childrenGap: 4 }}>
           <TextField
             label="ID"
-            required
+            required={!isEdit}
+            disabled={isEdit}
             value={draft.id}
             errorMessage={err('id')}
             onChange={(_, v = '') => update({ id: v.trim() })}
             styles={{ root: { flexGrow: 1 } }}
           />
-          <IconButton iconProps={{ iconName: 'Refresh' }} title="New ID" onClick={() => update({ id: newGuid() })} />
+          {!isEdit && <IconButton iconProps={{ iconName: 'Refresh' }} title="New ID" onClick={() => update({ id: newGuid() })} />}
         </Stack>
         <Dropdown
           label="Type"
+          disabled={isEdit}
           selectedKey={draft.kind}
           options={COLUMN_KINDS}
           onChange={(_, o) => o && update({ kind: o.key as ColumnKind })}
@@ -306,6 +365,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
             {termSets && (
               <ComboBox
                 label="Term set"
+                disabled={isEdit}
                 required
                 autoComplete="on"
                 placeholder={termSets.length ? 'Pick a term set' : 'No term sets found in the term store'}
@@ -325,6 +385,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
               checked={draft.showPath}
               onChange={(_, v) => update({ showPath: !!v })}
             />
+            {!isEdit && (
             <Stack horizontal verticalAlign="end" tokens={{ childrenGap: 4 }}>
               <TextField
                 label="Hidden note column ID"
@@ -341,6 +402,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
                 onClick={() => update({ noteId: newGuid() })}
               />
             </Stack>
+            )}
           </>
         )}
 
@@ -348,6 +410,7 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
           <>
             <Dropdown
               label="Get information from"
+              disabled={isEdit}
               required
               placeholder="Pick a list on this site"
               selectedKey={draft.lookupListId || null}
@@ -606,9 +669,38 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
           <Toggle label="Allow SharePoint groups too" checked={draft.allowGroups} onChange={(_, v) => update({ allowGroups: !!v })} />
         )}
 
+        {isEdit && (
+          <Stack tokens={{ childrenGap: 8 }}>
+            <Text variant="mediumPlus" styles={{ root: { fontWeight: 600 } }}>
+              Changes
+            </Text>
+            {edited?.error && <MessageBar messageBarType={MessageBarType.error}>{edited.error}</MessageBar>}
+            {changeCount === 0 && <Text variant="small">No changes yet.</Text>}
+            {edited?.changes.map((c) => (
+              <Text key={c.name} variant="small">
+                <b>{c.name}</b>: {c.before === '' ? '(none)' : c.before} → {c.after === '' ? '(none)' : c.after}
+              </Text>
+            ))}
+            <Checkbox
+              label="Also update the lists and libraries that use this column"
+              checked={push}
+              onChange={(_, v) => setPush(!!v)}
+            />
+            <Text variant="small" styles={{ root: { opacity: 0.8 } }}>
+              {push
+                ? "Like SharePoint's own setting, this replaces changes made to the column in those lists."
+                : 'Only the site column changes; lists keep their own copy as it is.'}
+            </Text>
+          </Stack>
+        )}
+
         <XmlPreview
-          title="Schema XML"
-          note="Sent to SharePoint as is. The same Field element goes inside <pnp:SiteFields> in a PnP template."
+          title={isEdit ? (changeCount ? 'Schema XML after saving' : 'Schema XML') : 'Schema XML'}
+          note={
+            isEdit
+              ? 'Only the changes above are written; everything else in the column stays as SharePoint has it.'
+              : 'Sent to SharePoint as is. The same Field element goes inside <pnp:SiteFields> in a PnP template.'
+          }
           xml={xml}
         />
       </Stack>
@@ -618,12 +710,16 @@ const NewColumnPanel = ({ isOpen, onDismiss, run, schema, initial, onCreated }: 
         onDismiss={() => setConfirming(false)}
         dialogContentProps={{
           type: DialogType.normal,
-          title: 'Create this column?',
-          subText: `"${draft.displayName}" (${draft.internalName}) will be created in ${schema.webTitle} with ID ${draft.id}. The internal name and ID can't be changed afterwards.`,
+          title: isEdit ? 'Save changes to this column?' : 'Create this column?',
+          subText: isEdit
+            ? `${changeCount} ${changeCount === 1 ? 'change' : 'changes'} to "${editing?.title}" (${draft.internalName}) in ${schema.webTitle}${
+                push ? ', also in the lists and libraries that use it.' : '. Lists using it are not changed.'
+              }`
+            : `"${draft.displayName}" (${draft.internalName}) will be created in ${schema.webTitle} with ID ${draft.id}. The internal name and ID can't be changed afterwards.`,
         }}
       >
         <DialogFooter>
-          <PrimaryButton text="Create" onClick={create} />
+          <PrimaryButton text={isEdit ? 'Save' : 'Create'} onClick={isEdit ? save : create} />
           <DefaultButton text="Cancel" onClick={() => setConfirming(false)} />
         </DialogFooter>
       </Dialog>

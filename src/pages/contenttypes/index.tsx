@@ -30,7 +30,22 @@ import ExportPanel from './components/ExportPanel'
 import NewColumnPanel from './components/NewColumnPanel'
 import ImportPanel from './components/ImportPanel'
 import NewContentTypePanel from './components/NewContentTypePanel'
-import { contentTypeDraftFrom, draftFromSchema, IColumnDraft, IContentTypeDraft } from '../../services/pnpTemplate/create'
+import { contentTypeDraftFrom, contentTypeEditDraft, draftFromSchema, IColumnDraft, IContentTypeDraft } from '../../services/pnpTemplate/create'
+
+/**
+ * Editing existing columns and content types is switched off for now: it can change lists that are
+ * already in use, and it still needs testing on a real site. All the code is in place.
+ *
+ * To bring it back, set this to true. Double-clicking a row then opens the edit form instead of the XML view.
+ * Test first, on a test site: save with and without "Also update the lists…" and check a list that uses the item.
+ *
+ * The editing code:
+ *  - this page: the EDITING_ENABLED checks in onOpen, and editing / onSaved / onCopy on the two panels
+ *  - NewColumnPanel and NewContentTypePanel: everything behind isEdit
+ *  - services/pnpTemplate/create.ts: editColumnXml, updateColumn, contentTypeEdit, contentTypeEditDraft,
+ *    contentTypeEditPreviewXml, updateContentType (tests in __tests__/create.test.ts)
+ */
+const EDITING_ENABLED: boolean = false
 
 const run = async (requests: ISpRequest[], stopOnError = true): Promise<ISpResponse[]> => {
   const injection = await chrome.scripting.executeScript({
@@ -88,10 +103,11 @@ const ContentTypesPage = () => {
   const [filter, setFilter] = useState('')
   const [fieldIds, setFieldIds] = useState<Set<string>>(new Set())
   const [ctIds, setCtIds] = useState<Set<string>>(new Set())
+  /** The XML view. With EDITING_ENABLED, only for columns the form can't edit. */
   const [details, setDetails] = useState<{ title: string; xml: string; copy?: () => void } | null>(null)
-  /** Open "new" panels; initial is set for "Copy as new". */
-  const [newColumn, setNewColumn] = useState<{ initial: IColumnDraft | null } | null>(null)
-  const [newCt, setNewCt] = useState<{ initial: IContentTypeDraft | null } | null>(null)
+  /** Open "new" panels; initial is set for "Copy as new", editing only with EDITING_ENABLED. */
+  const [newColumn, setNewColumn] = useState<{ initial: IColumnDraft | null; editing?: ISiteColumn } | null>(null)
+  const [newCt, setNewCt] = useState<{ initial: IContentTypeDraft | null; editing?: IContentTypeInfo } | null>(null)
   const [notice, setNotice] = useState<{ text: string; tab: string; filter: string } | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -209,6 +225,12 @@ const ContentTypesPage = () => {
                 selected={fieldIds}
                 onSelectionChange={setFieldIds}
                 onOpen={(f) => {
+                  // Editing: columns open in the form, with their XML; types it doesn't know show the XML only.
+                  const edit = EDITING_ENABLED ? draftFromSchema(f.schemaXml, schema, 'edit') : null
+                  if (edit) {
+                    setNewColumn({ initial: edit, editing: f })
+                    return
+                  }
                   const copy = draftFromSchema(f.schemaXml, schema)
                   setDetails({
                     title: `${f.title} (${f.internalName})`,
@@ -227,13 +249,17 @@ const ContentTypesPage = () => {
                 filter={filter}
                 selected={ctIds}
                 onSelectionChange={setCtIds}
-                onOpen={(c) =>
+                onOpen={(c) => {
+                  if (EDITING_ENABLED) {
+                    setNewCt({ initial: contentTypeEditDraft(c, schema), editing: c })
+                    return
+                  }
                   setDetails({
                     title: c.name,
                     xml: prettyXml(c.schemaXml),
                     copy: c.sealed ? undefined : () => setNewCt({ initial: contentTypeDraftFrom(c, schema) }),
                   })
-                }
+                }}
               />
             )}
           </ScrollablePane>
@@ -279,6 +305,8 @@ const ContentTypesPage = () => {
           <NewColumnPanel
             isOpen={!!newColumn}
             initial={newColumn?.initial}
+            editing={newColumn?.editing}
+            onCopy={(editing) => setNewColumn({ initial: draftFromSchema(editing.schemaXml, schema) })}
             onDismiss={() => setNewColumn(null)}
             run={run}
             schema={schema}
@@ -287,18 +315,30 @@ const ContentTypesPage = () => {
               setNotice({ text: `Created column "${displayName}" (${internalName}) with ID ${id}.`, tab: 'fields', filter: internalName })
               load()
             }}
+            onSaved={(internalName, displayName) => {
+              setNewColumn(null)
+              setNotice({ text: `Saved column "${displayName}" (${internalName}).`, tab: 'fields', filter: internalName })
+              load()
+            }}
           />
         )}
         {schema && (
           <NewContentTypePanel
             isOpen={!!newCt}
             initial={newCt?.initial}
+            editing={newCt?.editing}
+            onCopy={(c) => setNewCt({ initial: contentTypeDraftFrom(c, schema) })}
             onDismiss={() => setNewCt(null)}
             run={run}
             schema={schema}
             onCreated={(id, name) => {
               setNewCt(null)
               setNotice({ text: `Created content type "${name}" with ID ${id}.`, tab: 'contenttypes', filter: id })
+              load()
+            }}
+            onSaved={(id, name) => {
+              setNewCt(null)
+              setNotice({ text: `Saved content type "${name}".`, tab: 'contenttypes', filter: id })
               load()
             }}
           />
