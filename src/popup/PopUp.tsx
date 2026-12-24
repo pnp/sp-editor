@@ -7,6 +7,7 @@ import Actions from './Components/Actions';
 import ContextInfoPropertiesList, { ICtxInfoProperty } from './Components/ContextInfoPropertiesList';
 import QuickLinkList from './Components/QuickLinkList';
 import LoadTeamsDebug from './Components/LoadTeamsDebug';
+import { getAdminHost } from './Components/AddAppCatalog/services';
 import { trackPopupOpen } from '../services/analytics';
 
 //initializeIcons();
@@ -82,6 +83,7 @@ const PopUp = () => {
   const [isTeams, setIsTeams] = useState<any>(null);
   const [mode] = useState<'popup' | 'panel'>(getMode);
   const isPanel = mode === 'panel';
+  const adminHost = getAdminHost(tabUrl);
 
   const loadContextData = useCallback((currentTabId: number, currentTabUrl: string) => {
     // Reset state when loading new context
@@ -229,7 +231,11 @@ const PopUp = () => {
           {ctx ? <ContextInfoPropertiesList properties={properties} /> : <NoContext message={SPMessage} />}
         </PivotItem>
         <PivotItem headerText="Actions">
-          {plo && tabId ? <Actions ctx={ctx} plo={plo} tabId={tabId} /> : <NoContext message={SPMessage} />}
+          {(plo || adminHost || ctx?.isSPO) && tabId ? (
+            <Actions ctx={ctx} plo={plo} tabId={tabId} adminHost={adminHost} />
+          ) : (
+            <NoContext message={SPMessage} />
+          )}
         </PivotItem>
         <PivotItem headerText="Teams">
           {isTeams && tabId ? <LoadTeamsDebug tabId={tabId} /> : <NoContext message={TeamsMessage} />}
